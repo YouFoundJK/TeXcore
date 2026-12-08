@@ -1,7 +1,7 @@
 import { App, MarkdownView, TFile, HeadingSubpathResult, BlockSubpathResult } from 'obsidian';
 import LatexReferencer from 'main';
 import { processActiveNoteEquations } from '../equations/numbering';
-import { Provider } from './provider-link-render';
+import { LinkSourceContext, Provider } from './provider-link-render';
 import { parseObsitexConfig } from 'utils/obsitex';
 import { getSyncFileContent } from 'utils/obsidian';
 import { EquationBlock } from 'types';
@@ -17,7 +17,8 @@ export class LatexLinkProvider extends Provider {
   provide(
     parsedLinktext: { path: string; subpath: string },
     targetFile: TFile | null,
-    targetSubpathResult: HeadingSubpathResult | BlockSubpathResult | null
+    targetSubpathResult: HeadingSubpathResult | BlockSubpathResult | null,
+    sourceContext?: LinkSourceContext
   ): string | null {
     if (!targetFile || !parsedLinktext.subpath || !parsedLinktext.subpath.startsWith('#^')) {
       return null;
@@ -37,10 +38,24 @@ export class LatexLinkProvider extends Provider {
       return null;
     }
 
-    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-    const activeFile = activeView?.file;
-    const activeContent =
+    const activeView =
+      typeof this.app.workspace?.getActiveViewOfType === 'function'
+        ? this.app.workspace.getActiveViewOfType(MarkdownView)
+        : null;
+    let activeFile: TFile | null | undefined = activeView?.file;
+    let activeContent: string | null =
       typeof activeView?.getViewData === 'function' ? activeView.getViewData() : null;
+
+    if (sourceContext?.path && sourceContext.content !== undefined) {
+      const ctxFile =
+        this.app.vault?.getFileByPath?.(sourceContext.path) ??
+        (targetFile.path === sourceContext.path ? targetFile : activeView?.file);
+      if (ctxFile) {
+        activeFile = ctxFile;
+        activeContent = sourceContext.content;
+      }
+    }
+
     if (!activeFile || activeContent === null) {
       return null;
     }

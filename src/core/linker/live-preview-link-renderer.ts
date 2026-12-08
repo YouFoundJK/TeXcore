@@ -1,4 +1,4 @@
-import { editorLivePreviewField, renderMath, editorInfoField } from 'obsidian';
+import { editorLivePreviewField, finishRenderMath, editorInfoField } from 'obsidian';
 import { EditorSelection, EditorState, RangeSetBuilder, Extension, Prec } from '@codemirror/state';
 import {
   Decoration,
@@ -10,7 +10,7 @@ import {
   WidgetType
 } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import { getMathLink } from './helper';
+import { getMathLink, renderMathLinkContent } from './helper';
 import LatexReferencer from 'main';
 
 /**
@@ -30,25 +30,36 @@ function selectionAndRangeOverlap(
 }
 
 /**
- * A helper function to render a string with inline math.
+ * Iterate over all complete `[[...#^eq-...]]` internal links in `[from, to]`,
+ * yielding the full wikilink span `[startNode.from, endNode.to]` (including `[[` and `]]`).
  */
-function setMathLink(source: string, mathLinkEl: HTMLElement) {
-  mathLinkEl.replaceChildren();
-  const mathPattern = /\$(.*?[^\s])\$/g;
-  let textFrom = 0;
-  let result;
-  while ((result = mathPattern.exec(source)) !== null) {
-    const mathString = result[1];
-    const textTo = result.index;
-    if (textTo > textFrom) mathLinkEl.createSpan().replaceWith(source.slice(textFrom, textTo));
+function forEachEquationLinkRange(
+  state: EditorState,
+  from: number,
+  to: number,
+  callback: (fullFrom: number, fullTo: number, linkText: string) => boolean | void
+): void {
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter: node => {
+      if (node.name.includes('hmd-internal-link')) {
+        const linkNode = node.node;
+        const startNode = linkNode.prevSibling;
+        const endNode = linkNode.nextSibling;
 
-    const mathEl = renderMath(mathString, false);
-    mathLinkEl.createSpan({ cls: ['math', 'math-inline', 'is-loaded'] }).replaceWith(mathEl);
-
-    textFrom = mathPattern.lastIndex;
-  }
-
-  if (textFrom < source.length) mathLinkEl.createSpan().replaceWith(source.slice(textFrom));
+        if (
+          startNode?.name.includes('formatting-link-start') &&
+          endNode?.name.includes('formatting-link-end')
+        ) {
+          const linkText = state.sliceDoc(linkNode.from, linkNode.to);
+          if (linkText.includes('#^eq-')) {
+            return callback(startNode.from, endNode.to, linkText);
+          }
+        }
+      }
+    }
+  });
 }
 
 /** Given a LatexReferencer plugin instance, create a CodeMirror6 view plugin that renders equation links. */
@@ -59,9 +70,7 @@ export const createLivePreviewLinkRendererPlugin = (plugin: LatexReferencer): Ex
     constructor(
       public outLinkText: string,
       public outLinkMathLink: string,
-      public sourcePath: string,
-      public from: number,
-      public to: number
+      public sourcePath: string
     ) {
       super();
     }
@@ -70,15 +79,20 @@ export const createLivePreviewLinkRendererPlugin = (plugin: LatexReferencer): Ex
       return (
         this.outLinkText === other.outLinkText &&
         this.outLinkMathLink === other.outLinkMathLink &&
-        this.sourcePath === other.sourcePath &&
-        this.from === other.from &&
-        this.to === other.to
+        this.sourcePath === other.sourcePath
       );
     }
 
     toDOM() {
       const mathLinkEl = createSpan();
-      setMathLink(this.outLinkMathLink, mathLinkEl);
+      const hasInlineMath = renderMathLinkContent(this.outLinkMathLink, mathLinkEl);
+      if (hasInlineMath) {
+        const mathJax = (window as typeof window & { MathJax?: { chtmlStylesheet?: unknown } })
+          .MathJax;
+        if (mathJax && typeof mathJax.chtmlStylesheet === 'function') {
+          void finishRenderMath();
+        }
+      }
       mathLinkEl.addClass('cm-underline');
       mathLinkEl.setAttribute('draggable', 'true');
 
@@ -112,14 +126,18 @@ export const createLivePreviewLinkRendererPlugin = (plugin: LatexReferencer): Ex
   const viewPlugin = ViewPlugin.fromClass(
     class implements PluginValue {
       decorations!: DecorationSet;
-      lastFingerprint = '';
 
       constructor(view: EditorView) {
         this.buildDecorations(view);
       }
 
       update(update: ViewUpdate) {
-        let shouldRebuild = update.docChanged || update.viewportChanged;
+        const treeChanged = syntaxTree(update.startState) !== syntaxTree(update.state);
+        const modeChanged =
+          update.startState.field(editorLivePreviewField) !==
+          update.state.field(editorLivePreviewField);
+        let shouldRebuild =
+          update.docChanged || update.viewportChanged || treeChanged || modeChanged;
         if (!shouldRebuild && update.selectionSet) {
           shouldRebuild = this.selectionIntersectsLink(update);
         }
@@ -132,21 +150,17 @@ export const createLivePreviewLinkRendererPlugin = (plugin: LatexReferencer): Ex
         const { state, startState } = update;
         const checkSelection = (sel: EditorSelection, st: EditorState) => {
           let intersects = false;
-          syntaxTree(st).iterate({
-            from: update.view.viewport.from,
-            to: update.view.viewport.to,
-            enter: node => {
-              if (node.name.includes('hmd-internal-link')) {
-                const linkText = st.sliceDoc(node.from, node.to);
-                if (linkText.includes('#^eq-')) {
-                  if (selectionAndRangeOverlap(sel, node.from, node.to)) {
-                    intersects = true;
-                    return false;
-                  }
-                }
+          forEachEquationLinkRange(
+            st,
+            update.view.viewport.from,
+            update.view.viewport.to,
+            (fullFrom, fullTo) => {
+              if (selectionAndRangeOverlap(sel, fullFrom, fullTo)) {
+                intersects = true;
+                return false;
               }
             }
-          });
+          );
           return intersects;
         };
 
@@ -161,7 +175,6 @@ export const createLivePreviewLinkRendererPlugin = (plugin: LatexReferencer): Ex
 
         if (!state.field(editorLivePreviewField)) {
           this.decorations = Decoration.none;
-          this.lastFingerprint = '';
           return;
         }
 
@@ -169,65 +182,33 @@ export const createLivePreviewLinkRendererPlugin = (plugin: LatexReferencer): Ex
         const sourcePath = file?.path ?? '';
         if (!sourcePath) {
           this.decorations = Decoration.none;
-          this.lastFingerprint = '';
           return;
         }
 
         const builder = new RangeSetBuilder<Decoration>();
-        const fingerprintParts: string[] = [];
+        let docContent: string | undefined;
 
         for (const { from, to } of view.visibleRanges) {
-          syntaxTree(state).iterate({
-            from,
-            to,
-            enter: node => {
-              if (node.name.includes('hmd-internal-link')) {
-                const linkNode = node.node;
-                const startNode = linkNode.prevSibling;
-                const endNode = linkNode.nextSibling;
+          forEachEquationLinkRange(state, from, to, (fullFrom, fullTo, linkText) => {
+            docContent ??= state.doc.toString();
+            const outLinkMathLink = getMathLink(plugin, linkText, sourcePath, docContent);
 
-                if (
-                  startNode?.name.includes('formatting-link-start') &&
-                  endNode?.name.includes('formatting-link-end')
-                ) {
-                  const linkText = state.sliceDoc(linkNode.from, linkNode.to);
-
-                  if (linkText.includes('#^eq-')) {
-                    const outLinkMathLink = getMathLink(plugin, linkText, sourcePath);
-
-                    if (
-                      outLinkMathLink &&
-                      !selectionAndRangeOverlap(state.selection, linkNode.from, linkNode.to)
-                    ) {
-                      builder.add(
-                        linkNode.from,
-                        linkNode.to,
-                        Decoration.replace({
-                          widget: new MathWidget(
-                            linkText,
-                            outLinkMathLink,
-                            sourcePath,
-                            linkNode.from,
-                            linkNode.to
-                          )
-                        })
-                      );
-                      fingerprintParts.push(`${linkNode.from}-${linkNode.to}:${outLinkMathLink}`);
-                    }
-                  }
-                }
-              }
+            if (
+              outLinkMathLink &&
+              !selectionAndRangeOverlap(state.selection, fullFrom, fullTo)
+            ) {
+              builder.add(
+                fullFrom,
+                fullTo,
+                Decoration.replace({
+                  widget: new MathWidget(linkText, outLinkMathLink, sourcePath)
+                })
+              );
             }
           });
         }
 
         this.decorations = builder.finish();
-        const newFingerprint = fingerprintParts.join('|');
-        if (this.decorations.size > 0 && newFingerprint !== this.lastFingerprint) {
-          this.lastFingerprint = newFingerprint;
-        } else if (this.decorations.size === 0) {
-          this.lastFingerprint = '';
-        }
       }
     },
     { decorations: v => v.decorations }

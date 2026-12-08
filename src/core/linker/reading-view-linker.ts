@@ -4,34 +4,10 @@ import {
   MarkdownRenderChild,
   MarkdownPostProcessor,
   MarkdownPostProcessorContext,
-  finishRenderMath,
-  renderMath
+  finishRenderMath
 } from 'obsidian';
-import { getMathLink } from './helper';
+import { getMathLink, renderMathLinkContent } from './helper';
 import LatexReferencer from 'main';
-
-/**
- * A helper function to render a string with inline math.
- * e.g., "eq $(1.1)$" will be rendered as "eq" and a MathJax element for "(1.1)".
- */
-function setMathLink(source: string, mathLinkEl: HTMLElement) {
-  mathLinkEl.replaceChildren();
-  const mathPattern = /\$(.*?[^\s])\$/g;
-  let textFrom = 0;
-  let result;
-  while ((result = mathPattern.exec(source)) !== null) {
-    const mathString = result[1];
-    const textTo = result.index;
-    if (textTo > textFrom) mathLinkEl.createSpan().replaceWith(source.slice(textFrom, textTo));
-
-    const mathEl = renderMath(mathString, false);
-    mathLinkEl.createSpan({ cls: ['math', 'math-inline', 'is-loaded'] }).replaceWith(mathEl);
-
-    textFrom = mathPattern.lastIndex;
-  }
-
-  if (textFrom < source.length) mathLinkEl.createSpan().replaceWith(source.slice(textFrom));
-}
 
 export class LatexRenderChild extends MarkdownRenderChild {
   readonly targetFile: TFile | null;
@@ -59,9 +35,10 @@ export class LatexRenderChild extends MarkdownRenderChild {
     if (mathLink) {
       // The containerEl is now the link element itself
       const linkEl = this.containerEl;
-      setMathLink(mathLink, linkEl);
+      if (renderMathLinkContent(mathLink, linkEl)) {
+        void finishRenderMath();
+      }
     }
-    void finishRenderMath();
   }
 }
 
