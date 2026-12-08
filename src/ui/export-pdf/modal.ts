@@ -6,11 +6,16 @@ import {
   Setting,
   TFile,
   TFolder,
-  debounce
+  loadPdfJs
 } from 'obsidian';
 import { PageSize } from 'features/export-pdf/constant';
 import LatexReferencer from 'main';
-import { exportToPDF, getOutputFile, getOutputPath } from 'features/export-pdf/pdf';
+import {
+  buildPrintOptions,
+  exportToPDF,
+  getOutputFile,
+  getOutputPath
+} from 'features/export-pdf/pdf';
 import { showNotice, setCssProps } from 'utils/obsidian';
 
 interface FsPromisesModule {
@@ -26,6 +31,36 @@ interface ElectronWebView extends HTMLIFrameElement {
   insertCSS(css: string): Promise<void>;
   openDevTools(): void;
   printToPDF(options: Record<string, unknown>): Promise<ArrayBuffer>;
+}
+
+interface PdfJsViewport {
+  width: number;
+  height: number;
+}
+
+interface PdfJsRenderTask {
+  promise: Promise<void>;
+  cancel?: () => void;
+}
+
+interface PdfJsPageProxy {
+  getViewport(params: { scale: number }): PdfJsViewport;
+  render(params: {
+    canvasContext: CanvasRenderingContext2D;
+    viewport: PdfJsViewport;
+  }): PdfJsRenderTask;
+}
+
+interface PdfJsDocumentProxy {
+  numPages: number;
+  getPage(pageNumber: number): Promise<PdfJsPageProxy>;
+  destroy(): Promise<void>;
+}
+
+interface PdfJsLib {
+  getDocument(src: { data: Uint8Array }): {
+    promise: Promise<PdfJsDocumentProxy>;
+  };
 }
 
 const getRequire = (): ((id: string) => unknown) | null => {
@@ -49,7 +84,6 @@ import {
 import {
   isNumber,
   mm2px,
-  px2mm,
   safeParseFloat,
   safeParseInt,
   traverseFolder
@@ -119,6 +153,7 @@ export class ExportConfigModal extends Modal {
   preview: ElectronWebView | null = null;
   webviews: ElectronWebView[];
   previewDiv!: HTMLDivElement;
+  webviewHostEl!: HTMLDivElement;
   completed: boolean;
   docs: DocType[];
   title!: string;
@@ -126,6 +161,11 @@ export class ExportConfigModal extends Modal {
   scale!: number;
   svelte: Progress | null = null;
   resizeObserver: ResizeObserver | null = null;
+  private isModalOpen = false;
+  private previewRenderSeq = 0;
+  private previewDebounceTimer: number | null = null;
+  private lastRenderedWidth = 0;
+  private activePdfDocs: PdfJsDocumentProxy[] = [];
 
   constructor(
     public plugin: LatexReferencer,
@@ -276,54 +316,209 @@ export class ExportConfigModal extends Modal {
     return [{ doc: doc0, frontMatter, file }];
   }
 
-  calcPageSize(element?: HTMLDivElement, config?: TConfig) {
-    const { pageSize, pageWidth, pageHeight } = config ?? this.config;
-    const el = element ?? this.previewDiv;
-    const [w, h] = PageSize?.[pageSize] ?? [
+  calcPageSize(_element?: HTMLDivElement, config?: TConfig) {
+    const { pageSize, pageWidth, pageHeight, landscape } = config ?? this.config;
+    const [rawW, rawH] = PageSize?.[pageSize] ?? [
       safeParseFloat(pageWidth, 210),
       safeParseFloat(pageHeight, 297)
     ];
+    const w = landscape ? rawH : rawW;
+    const h = landscape ? rawW : rawH;
+    const pagePxW = Math.max(300, mm2px(w));
+    const pagePxH = Math.max(300, mm2px(h));
 
-    // Scale is ratio of PDF Page Width in Pixels to Container Width in Pixels
-    const width = w;
-    const scale = Math.floor((mm2px(width) / el.offsetWidth) * 100) / 100;
+    if (this.webviewHostEl) {
+      setCssProps(this.webviewHostEl, {
+        width: `${pagePxW}px`,
+        height: `${pagePxH}px`
+      });
+    }
 
     this.webviews.forEach(wb => {
       setCssProps(wb, {
-        transform: `scale(${1 / scale},${1 / scale})`,
-        width: `calc(${scale} * 100%)`,
-        height: `${mm2px(h)}px`
+        transform: 'none',
+        width: `${pagePxW}px`,
+        height: `${pagePxH}px`
       });
     });
-    this.scale = scale;
-    return scale;
+    return 1;
   }
 
-  async calcWebviewSize() {
-    await sleep(500);
-    for (let i = 0; i < this.webviews.length; i++) {
-      const e = this.webviews[i];
-      const [width, height] = await e.executeJavaScript(
-        '[document.body.offsetWidth, document.body.offsetHeight]'
-      );
-      const sizeEl = e.parentNode?.querySelector('.print-size');
-      if (sizeEl) {
-        sizeEl.empty();
-        sizeEl.createDiv({ text: `${width}×${height}px` });
-        sizeEl.createDiv({ text: `${px2mm(width)}×${px2mm(height)}mm` });
+  private async destroyActivePdfDocs() {
+    const docsToDestroy = this.activePdfDocs.splice(0, this.activePdfDocs.length);
+    await Promise.all(
+      docsToDestroy.map(async pdfDoc => {
+        try {
+          await pdfDoc.destroy();
+        } catch {
+          // Ignore PDF.js cleanup errors
+        }
+      })
+    );
+  }
+
+  schedulePreviewUpdate(delayMs = 200) {
+    if (this.previewDebounceTimer !== null) {
+      window.clearTimeout(this.previewDebounceTimer);
+      this.previewDebounceTimer = null;
+    }
+    if (delayMs <= 0) {
+      void this.renderPdfPreview();
+      return;
+    }
+    this.previewDebounceTimer = window.setTimeout(() => {
+      this.previewDebounceTimer = null;
+      void this.renderPdfPreview();
+    }, delayMs);
+  }
+
+  async renderPdfPreview() {
+    if (!this.isModalOpen || !this.previewDiv || this.webviews.length === 0) {
+      return;
+    }
+
+    const seq = ++this.previewRenderSeq;
+    this.calcPageSize();
+
+    if (this.previewDiv.childElementCount === 0) {
+      this.previewDiv.createDiv({
+        cls: 'pdf-preview-status',
+        text: 'Compiling PDF preview...'
+      });
+    }
+
+    let pdfjsLib: PdfJsLib;
+    try {
+      pdfjsLib = (await loadPdfJs()) as PdfJsLib;
+    } catch (err) {
+      console.error('[PDF Export] Failed to load PDF.js for preview:', err);
+      if (seq === this.previewRenderSeq && this.isModalOpen) {
+        this.previewDiv.empty();
+        this.previewDiv.createDiv({
+          cls: 'pdf-preview-status',
+          text: 'Unable to load PDF preview renderer.'
+        });
+      }
+      return;
+    }
+
+    const rawContainerWidth = this.previewDiv.clientWidth;
+    const targetCssWidth = Math.max(280, (rawContainerWidth > 80 ? rawContainerWidth : 720) - 48);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const newPdfDocs: PdfJsDocumentProxy[] = [];
+    const sections: HTMLDivElement[] = [];
+
+    try {
+      for (let i = 0; i < this.webviews.length; i++) {
+        if (seq !== this.previewRenderSeq || !this.isModalOpen) {
+          await Promise.all(newPdfDocs.map(d => d.destroy().catch(() => undefined)));
+          return;
+        }
+
+        const wb = this.webviews[i];
+        const docEntry = this.docs[i];
+        const printOptions = buildPrintOptions(
+          { ...this.plugin.settings, ...this.config },
+          docEntry?.frontMatter
+        );
+
+        const buffer = await wb.printToPDF(printOptions);
+        if (seq !== this.previewRenderSeq || !this.isModalOpen) {
+          await Promise.all(newPdfDocs.map(d => d.destroy().catch(() => undefined)));
+          return;
+        }
+
+        const pdfBytes = new Uint8Array(buffer.slice(0));
+        const pdfDoc = await pdfjsLib.getDocument({ data: pdfBytes }).promise;
+        newPdfDocs.push(pdfDoc);
+
+        if (seq !== this.previewRenderSeq || !this.isModalOpen) {
+          await Promise.all(newPdfDocs.map(d => d.destroy().catch(() => undefined)));
+          return;
+        }
+
+        const sectionEl = this.previewDiv.ownerDocument.createElement('div');
+        sectionEl.className = 'pdf-pages-section';
+
+        if (this.multiplePdf && docEntry) {
+          sectionEl.createDiv({
+            text: `${i + 1}. ${docEntry.doc.title}`,
+            cls: 'filename'
+          });
+        }
+
+        const totalPages = pdfDoc.numPages;
+        for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+          if (seq !== this.previewRenderSeq || !this.isModalOpen) {
+            await Promise.all(newPdfDocs.map(d => d.destroy().catch(() => undefined)));
+            return;
+          }
+
+          const page = await pdfDoc.getPage(pageNum);
+          const baseViewport = page.getViewport({ scale: 1 });
+          const cssScale = targetCssWidth / Math.max(1, baseViewport.width);
+          const cssW = Math.max(1, Math.floor(baseViewport.width * cssScale));
+          const cssH = Math.max(1, Math.floor(baseViewport.height * cssScale));
+          const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+          const cardEl = sectionEl.createDiv({ cls: 'pdf-page-card' });
+          const canvas = cardEl.createEl('canvas', { cls: 'pdf-page-canvas' });
+          canvas.width = Math.max(1, Math.floor(renderViewport.width));
+          canvas.height = Math.max(1, Math.floor(renderViewport.height));
+          setCssProps(canvas, {
+            width: `${cssW}px`,
+            height: `${cssH}px`
+          });
+
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            await page.render({
+              canvasContext: ctx,
+              viewport: renderViewport
+            }).promise;
+          }
+
+          const pageWidthMm = Math.round((baseViewport.width * 25.4) / 72);
+          const pageHeightMm = Math.round((baseViewport.height * 25.4) / 72);
+          const footerLabel =
+            this.config.pageSize === 'Custom'
+              ? `Page ${pageNum} of ${totalPages} (${pageWidthMm}×${pageHeightMm} mm)`
+              : `Page ${pageNum} of ${totalPages}`;
+          cardEl.createDiv({
+            cls: 'pdf-page-footer',
+            text: footerLabel
+          });
+        }
+
+        sections.push(sectionEl);
+      }
+
+      if (seq !== this.previewRenderSeq || !this.isModalOpen) {
+        await Promise.all(newPdfDocs.map(d => d.destroy().catch(() => undefined)));
+        return;
+      }
+
+      const prevScrollTop = this.previewDiv.scrollTop;
+      await this.destroyActivePdfDocs();
+      this.activePdfDocs.push(...newPdfDocs);
+      this.lastRenderedWidth = rawContainerWidth;
+
+      this.previewDiv.empty();
+      for (const sectionEl of sections) {
+        this.previewDiv.appendChild(sectionEl);
+      }
+      this.previewDiv.scrollTop = prevScrollTop;
+    } catch (err) {
+      await Promise.all(newPdfDocs.map(d => d.destroy().catch(() => undefined)));
+      console.error('[PDF Export] Failed to compile multi-page PDF preview:', err);
+      if (seq === this.previewRenderSeq && this.isModalOpen) {
+        this.previewDiv.empty();
+        this.previewDiv.createDiv({
+          cls: 'pdf-preview-status',
+          text: `Failed to generate PDF preview: ${err instanceof Error ? err.message : String(err)}`
+        });
       }
     }
-  }
-
-  async togglePrintSize() {
-    activeDocument.querySelectorAll('.print-size')?.forEach((el: Element) => {
-      const sizeEl = el as HTMLDivElement;
-      if (this.config['pageSize'] === 'Custom') {
-        setCssProps(sizeEl, { visibility: 'visible' });
-      } else {
-        setCssProps(sizeEl, { visibility: 'hidden' });
-      }
-    });
   }
 
   makeWebviewJs(doc: Document) {
@@ -350,48 +545,80 @@ export class ExportConfigModal extends Modal {
       document.title = \`${doc.title}\`;
       `;
   }
+
   /**
-   * append webview
-   * @param e HTMLDivElement
-   * @param render Rerender or not
+   * Append hidden offscreen webview and wait until DOM, styles, and scripts are ready for printToPDF.
    */
-  async appendWebview(e: HTMLDivElement, doc: Document) {
-    const webview = createWebview(this.scale) as unknown as ElectronWebView;
+  async appendWebview(e: HTMLDivElement, doc: Document): Promise<void> {
+    const webview = createWebview(1) as unknown as ElectronWebView;
     const preview = e.appendChild(webview);
     this.webviews.push(preview);
     this.preview = preview;
-    preview.addEventListener('dom-ready', () => {
-      void (async () => {
-        this.completed = true;
-        const styles = getAllStyles();
-        for (const css of styles) {
-          await preview.insertCSS(css);
-        }
-        if (this.config.cssSnippet && this.config.cssSnippet !== '0') {
-          try {
-            if (fs) {
-              const cssSnippet = await fs.readFile(this.config.cssSnippet, { encoding: 'utf8' });
-              // remove `@media print { ... }`
-              const printCss = cssSnippet.replaceAll(/@media print\s*{([^}]+)}/g, '$1');
-              await preview.insertCSS(printCss);
-              await preview.insertCSS(cssSnippet);
+
+    return new Promise<void>(resolve => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(safetyTimer);
+        resolve();
+      };
+
+      const safetyTimer = window.setTimeout(finish, 15000);
+
+      preview.addEventListener(
+        'dom-ready',
+        () => {
+          void (async () => {
+            try {
+              const styles = getAllStyles();
+              for (const css of styles) {
+                await preview.insertCSS(css);
+              }
+              if (this.config.cssSnippet && this.config.cssSnippet !== '0') {
+                try {
+                  if (fs) {
+                    const cssSnippet = await fs.readFile(this.config.cssSnippet, {
+                      encoding: 'utf8'
+                    });
+                    const printCss = cssSnippet.replaceAll(/@media print\s*{([^}]+)}/g, '$1');
+                    await preview.insertCSS(printCss);
+                    await preview.insertCSS(cssSnippet);
+                  }
+                } catch {
+                  // Ignore snippet loading issues
+                }
+              }
+              await preview.executeJavaScript(this.makeWebviewJs(doc));
+              const patchStyles = getPatchStyle();
+              for (const css of patchStyles) {
+                await preview.insertCSS(css);
+              }
+              await preview.executeJavaScript(
+                'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r([document.body.offsetWidth, document.body.offsetHeight]))))'
+              );
+              this.completed = true;
+            } catch (err) {
+              console.error('[PDF Export] Error initializing offscreen print webview:', err);
+            } finally {
+              finish();
             }
-          } catch {
-            // Ignore snippet loading issues
-          }
-        }
-        await preview.executeJavaScript(this.makeWebviewJs(doc));
-        const patchStyles = getPatchStyle();
-        for (const css of patchStyles) {
-          await preview.insertCSS(css);
-        }
-      })();
+          })();
+        },
+        { once: true }
+      );
     });
   }
+
   async appendWebviews(el: HTMLDivElement, render = true) {
-    el.empty();
+    this.webviews = [];
+    this.preview = null;
+    if (this.webviewHostEl) {
+      this.webviewHostEl.empty();
+    }
+
     if (render) {
-      // await this.renderFiles(el);
+      el.empty();
       this.svelte = new Progress({
         target: el,
         props: {
@@ -403,46 +630,50 @@ export class ExportConfigModal extends Modal {
         this.svelte.initRenderStates(data);
         await this.renderFiles(data, docs, i => this.svelte?.updateRenderStates(i));
       }
+      el.empty();
     }
-    el.empty();
+
+    if (!this.isModalOpen) {
+      return;
+    }
+
+    this.calcPageSize();
+    const hostTarget = this.webviewHostEl ?? el;
     await Promise.all(
-      this.docs?.map(async ({ doc }, i) => {
-        if (this.multiplePdf) {
-          el.createDiv({
-            text: `${i + 1}-${doc.title}`,
-            attr: { class: 'filename' }
-          });
-        }
-        const div = el.createDiv({ attr: { class: 'webview-wrapper' } });
-        div.createDiv({ attr: { class: 'print-size' } });
+      (this.docs ?? []).map(async ({ doc }) => {
+        const div = hostTarget.createDiv({ attr: { class: 'webview-wrapper' } });
         await this.appendWebview(div, doc);
       })
     );
-    await this.calcWebviewSize();
+
+    await this.renderPdfPreview();
   }
+
   async onOpen() {
+    this.isModalOpen = true;
     this.contentEl.empty();
     this.modalEl.addClass('better-export-pdf-modal');
     setCssProps(this.containerEl, {
-      '--dialog-width': '90vw',
+      '--dialog-width': '92vw',
       '--dialog-height': '90vh'
     });
 
     this.titleEl.setText('Export to pdf');
     const wrapper = this.contentEl.createDiv({ attr: { id: 'better-export-pdf' } });
+    this.webviewHostEl = wrapper.createDiv({ attr: { class: 'pdf-webview-host' } });
 
     const title = this.file instanceof TFile ? this.file.basename : this.file.name;
 
     this.previewDiv = wrapper.createDiv({ attr: { class: 'pdf-preview' } }, el => {
       el.empty();
       this.resizeObserver = new ResizeObserver(() => {
-        this.calcPageSize(el);
+        if (this.webviews.length > 0 && Math.abs(el.clientWidth - this.lastRenderedWidth) > 40) {
+          this.schedulePreviewUpdate(250);
+        }
       });
       this.resizeObserver.observe(el);
       void (async () => {
         await this.appendWebviews(el);
-        this.calcPageSize(el);
-        await this.togglePrintSize();
       })();
     });
 
@@ -531,18 +762,22 @@ export class ExportConfigModal extends Modal {
         .setValue(this.config['showTitle'])
         .onChange(async value => {
           this.config['showTitle'] = value;
-          this.webviews.forEach((wv, i) => {
-            void wv.executeJavaScript(`
-              var _title = document.querySelector("h1.__title__");
+          await Promise.all(
+            this.webviews.map(async (wv, i) => {
+              const _title = this.docs[i]?.doc?.querySelector('h1.__title__') as HTMLHeadingElement;
               if (_title) {
-              	_title.style.display = "${value ? 'block' : 'none'}";
+                setCssProps(_title, { display: value ? 'block' : 'none' });
               }
+              await wv.executeJavaScript(`
+                var _title = document.querySelector("h1.__title__");
+                if (_title) {
+                  _title.style.display = "${value ? 'block' : 'none'}";
+                }
+                [0, 0];
               `);
-            const _title = this.docs[i]?.doc?.querySelector('h1.__title__') as HTMLHeadingElement;
-            if (_title) {
-              setCssProps(_title, { display: value ? 'block' : 'none' });
-            }
-          });
+            })
+          );
+          this.schedulePreviewUpdate(50);
         })
     );
     const pageSizes: string[] = [
@@ -564,17 +799,10 @@ export class ExportConfigModal extends Modal {
         .addOptions(Object.fromEntries(pageSizes.map(size => [size, size])))
         .setValue(this.config.pageSize)
         .onChange((value: string) => {
-          void (async () => {
-            this.config['pageSize'] = value;
-            if (value === 'Custom') {
-              sizeEl.settingEl.hidden = false;
-            } else {
-              sizeEl.settingEl.hidden = true;
-            }
-            void this.togglePrintSize();
-            this.calcPageSize();
-            await this.calcWebviewSize();
-          })();
+          this.config['pageSize'] = value;
+          sizeEl.settingEl.hidden = value !== 'Custom';
+          this.calcPageSize();
+          this.schedulePreviewUpdate(50);
         });
     });
 
@@ -585,19 +813,11 @@ export class ExportConfigModal extends Modal {
         text
           .setPlaceholder('Width')
           .setValue(this.config['pageWidth'] as string)
-          .onChange(
-            debounce(
-              value => {
-                void (async () => {
-                  this.config['pageWidth'] = value;
-                  this.calcPageSize();
-                  await this.calcWebviewSize();
-                })();
-              },
-              500,
-              true
-            )
-          );
+          .onChange(value => {
+            this.config['pageWidth'] = value;
+            this.calcPageSize();
+            this.schedulePreviewUpdate(350);
+          });
       })
       .addText(text => {
         setInputWidth(text.inputEl);
@@ -606,6 +826,8 @@ export class ExportConfigModal extends Modal {
           .setValue(this.config['pageHeight'] as string)
           .onChange(value => {
             this.config['pageHeight'] = value;
+            this.calcPageSize();
+            this.schedulePreviewUpdate(350);
           });
       });
 
@@ -630,6 +852,7 @@ export class ExportConfigModal extends Modal {
               topEl.settingEl.hidden = true;
               btmEl.settingEl.hidden = true;
             }
+            this.schedulePreviewUpdate(50);
           });
       });
 
@@ -642,6 +865,7 @@ export class ExportConfigModal extends Modal {
           .setValue(this.config['marginTop'] as string)
           .onChange(value => {
             this.config['marginTop'] = value;
+            this.schedulePreviewUpdate(350);
           });
       })
       .addText(text => {
@@ -651,6 +875,7 @@ export class ExportConfigModal extends Modal {
           .setValue(this.config['marginBottom'] as string)
           .onChange(value => {
             this.config['marginBottom'] = value;
+            this.schedulePreviewUpdate(350);
           });
       });
     topEl.settingEl.hidden = this.config['marginType'] !== '3';
@@ -663,6 +888,7 @@ export class ExportConfigModal extends Modal {
           .setValue(this.config['marginLeft'] as string)
           .onChange(value => {
             this.config['marginLeft'] = value;
+            this.schedulePreviewUpdate(350);
           });
       })
       .addText(text => {
@@ -672,6 +898,7 @@ export class ExportConfigModal extends Modal {
           .setValue(this.config['marginRight'] as string)
           .onChange(value => {
             this.config['marginRight'] = value;
+            this.schedulePreviewUpdate(350);
           });
       });
     btmEl.settingEl.hidden = this.config['marginType'] !== '3';
@@ -680,16 +907,19 @@ export class ExportConfigModal extends Modal {
       slider
         .setLimits(10, 200, 1)
         .setValue(this.config['scale'])
-        .onChange(async value => {
+        .onChange(value => {
           this.config['scale'] = value;
+          this.schedulePreviewUpdate(250);
         });
     });
     new Setting(contentEl).setName('Landscape').addToggle(toggle =>
       toggle
         .setTooltip('Landscape')
         .setValue(this.config['landscape'])
-        .onChange(async value => {
+        .onChange(value => {
           this.config['landscape'] = value;
+          this.calcPageSize();
+          this.schedulePreviewUpdate(50);
         })
     );
 
@@ -697,8 +927,9 @@ export class ExportConfigModal extends Modal {
       toggle
         .setTooltip('Display header')
         .setValue(this.config['displayHeader'])
-        .onChange(async value => {
+        .onChange(value => {
           this.config['displayHeader'] = value;
+          this.schedulePreviewUpdate(50);
         })
     );
 
@@ -706,8 +937,9 @@ export class ExportConfigModal extends Modal {
       toggle
         .setTooltip('Display footer')
         .setValue(this.config['displayFooter'])
-        .onChange(async value => {
+        .onChange(value => {
           this.config['displayFooter'] = value;
+          this.schedulePreviewUpdate(50);
         })
     );
 
@@ -715,7 +947,7 @@ export class ExportConfigModal extends Modal {
       toggle
         .setTooltip('Open the exported file after exporting.')
         .setValue(this.config['open'])
-        .onChange(async value => {
+        .onChange(value => {
           this.config['open'] = value;
         })
     );
@@ -739,6 +971,13 @@ export class ExportConfigModal extends Modal {
   }
 
   onClose() {
+    this.isModalOpen = false;
+    this.previewRenderSeq++;
+    if (this.previewDebounceTimer !== null) {
+      window.clearTimeout(this.previewDebounceTimer);
+      this.previewDebounceTimer = null;
+    }
+    void this.destroyActivePdfDocs();
     const { contentEl } = this;
     contentEl.empty();
     if (this.svelte) {

@@ -51,6 +51,11 @@ import {
   createLivePreviewRowLayoutPlugin
 } from './features/tikz/row-layout';
 import { createTikzLivePreviewPlugin } from './features/tikz/live-preview-overlay';
+import {
+  TableMergeSelectionManager,
+  createHtmlTablePostProcessor,
+  createLivePreviewHtmlTablePlugin
+} from './features/table-merge';
 
 declare const process: { env: { NODE_ENV?: string } };
 const isDev = process.env.NODE_ENV === 'development';
@@ -62,6 +67,7 @@ export default class LatexReferencer extends Plugin {
   snippetManager!: SnippetManager;
   customNoteManager!: CustomNoteManager;
   customCalloutManager!: CustomCalloutManager;
+  tableMergeManager!: TableMergeSelectionManager;
   tikzRenderer!: TikzRenderer;
   isTikzEditorOpen = false;
   private cleanupEquationScrollFix?: () => void;
@@ -96,6 +102,10 @@ export default class LatexReferencer extends Plugin {
     // Custom Callouts
     this.customCalloutManager = new CustomCalloutManager(this);
     this.customCalloutManager.onLoad();
+
+    // Table Cell Merge & HTML Table Support
+    this.tableMergeManager = new TableMergeSelectionManager(this);
+    this.register(this.tableMergeManager.register());
 
     // TikZJax Rendering
     this.app.workspace.onLayoutReady(async () => {
@@ -144,6 +154,14 @@ export default class LatexReferencer extends Plugin {
       name: 'Expand wiki-links to code blocks',
       editorCallback: (editor: Editor, ctx: MarkdownView | MarkdownFileInfo) => {
         void expandWikiLinksToCodeBlocks(this.app, editor, ctx.file ?? null);
+      }
+    });
+
+    this.addCommand({
+      id: 'merge-table-cells',
+      name: 'Merge selected table cells',
+      editorCallback: () => {
+        this.tableMergeManager.executeMergeCommand();
       }
     });
 
@@ -261,6 +279,7 @@ export default class LatexReferencer extends Plugin {
       setCssProps(el, { display: 'none' });
       el.empty();
     });
+    this.registerMarkdownPostProcessor(createHtmlTablePostProcessor(this), -100);
     this.registerMarkdownPostProcessor(createEquationNumberProcessor(this));
     this.registerMarkdownPostProcessor(CustomMathLinksProcessor(this));
     this.registerMarkdownPostProcessor(createRowLayoutProcessor(this));
@@ -328,6 +347,7 @@ export default class LatexReferencer extends Plugin {
     this.editorExtensions.push(createObsitexAutoTemplatePlugin());
     this.editorExtensions.push(createLivePreviewLinkRendererPlugin(this));
     this.editorExtensions.push(createLivePreviewRowLayoutPlugin(this));
+    this.editorExtensions.push(createLivePreviewHtmlTablePlugin(this));
     this.editorExtensions.push(createTikzLivePreviewPlugin(this));
     this.app.workspace.updateOptions();
   }

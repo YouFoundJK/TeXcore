@@ -451,14 +451,12 @@ export function setMetadata(
   pdfDoc.setModificationDate(modDate);
 }
 
-export async function exportToPDF(
-  outputFile: string,
-  config: TConfig & PluginSettings, // Changed from BetterExportPdfPluginSettings
-  w: { printToPDF(options: Record<string, unknown>): Promise<ArrayBuffer> },
-  { doc, frontMatter }: DocType
-) {
+export function buildPrintOptions(
+  config: TConfig & Partial<PluginSettings>,
+  frontMatter?: PdfFrontMatterCache
+): Record<string, unknown> {
   let pageSize = config['pageSize'] as PageSizeType;
-  if (config['pageSize'] === 'Custom' && config['pageWidth'] && config['pageHeight']) {
+  if (config['pageSize'] === 'Custom') {
     pageSize = {
       width: safeParseFloat(config['pageWidth'], 210) / 25.4,
       height: safeParseFloat(config['pageHeight'], 297) / 25.4
@@ -470,20 +468,20 @@ export async function exportToPDF(
     scale = 100;
   }
   const printOptions: Record<string, unknown> = {
-    landscape: config?.['landscape'],
-    printBackground: config?.['printBackground'],
-    generateTaggedPDF: config?.['generateTaggedPDF'],
+    landscape: Boolean(config?.['landscape']),
+    printBackground: Boolean(config?.['printBackground']),
+    generateTaggedPDF: Boolean(config?.['generateTaggedPDF']),
     pageSize,
     scale: scale / 100,
     margins: {
       marginType: 'default'
     },
-    displayHeaderFooter: config['displayHeader'] || config['displayFooter'],
+    displayHeaderFooter: Boolean(config['displayHeader'] || config['displayFooter']),
     headerTemplate: config['displayHeader']
-      ? (frontMatter?.['headerTemplate'] ?? config['headerTemplate'])
+      ? (frontMatter?.['headerTemplate'] ?? config['headerTemplate'] ?? '<span></span>')
       : '<span></span>',
     footerTemplate: config['displayFooter']
-      ? (frontMatter?.['footerTemplate'] ?? config['footerTemplate'])
+      ? (frontMatter?.['footerTemplate'] ?? config['footerTemplate'] ?? '<span></span>')
       : '<span></span>'
   };
 
@@ -517,6 +515,17 @@ export async function exportToPDF(
       right: safeParseFloat(config['marginRight'], 0) / 25.4
     };
   }
+
+  return printOptions;
+}
+
+export async function exportToPDF(
+  outputFile: string,
+  config: TConfig & PluginSettings, // Changed from BetterExportPdfPluginSettings
+  w: { printToPDF(options: Record<string, unknown>): Promise<ArrayBuffer> },
+  { doc, frontMatter }: DocType
+) {
+  const printOptions = buildPrintOptions(config, frontMatter);
 
   try {
     const buffer = await w.printToPDF(printOptions);

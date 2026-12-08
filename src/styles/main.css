@@ -400,8 +400,22 @@
 
 /* ====== Better Export PDF Modal ====== */
 
-.better-export-pdf-modal .modal-content {
+.modal.better-export-pdf-modal {
+    width: min(1400px, 92vw);
+    max-width: 92vw;
+    height: min(920px, 90vh);
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     padding: 0;
+}
+
+.better-export-pdf-modal .modal-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -420,28 +434,99 @@
 #better-export-pdf {
     display: flex;
     flex: 1 1 auto;
-    overflow: hidden;
-    /* Prevent body scrolling */
+    min-height: 0;
+    width: 100%;
     height: 100%;
+    overflow: hidden;
+}
+
+#better-export-pdf .pdf-webview-host {
+    position: fixed;
+    left: -10000px;
+    top: 0;
+    width: 900px;
+    height: 1200px;
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
 }
 
 #better-export-pdf .pdf-preview {
-    flex: 2;
-    /* 2/3 width */
+    flex: 2 1 0;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
     overflow-y: auto;
-    padding: 0;
+    overflow-x: auto;
+    padding: 20px 24px;
     border-right: 1px solid var(--background-modifier-border);
     display: flex;
     flex-direction: column;
+    align-items: center;
+    gap: 20px;
     background-color: var(--background-secondary);
 }
 
+#better-export-pdf .pdf-pages-section {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+    flex: 0 0 auto;
+}
+
+#better-export-pdf .pdf-preview .filename {
+    font-size: var(--font-ui-medium);
+    font-weight: 600;
+    color: var(--text-normal);
+    align-self: flex-start;
+    padding: 4px 8px;
+    flex: 0 0 auto;
+}
+
+#better-export-pdf .pdf-page-card {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+}
+
+#better-export-pdf .pdf-page-canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    background-color: #ffffff;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 2px;
+}
+
+#better-export-pdf .pdf-page-footer {
+    font-size: var(--font-ui-smaller);
+    color: var(--text-muted);
+    text-align: center;
+}
+
+#better-export-pdf .pdf-preview-status {
+    margin: auto 0;
+    padding: 24px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-medium);
+    text-align: center;
+    flex: 0 0 auto;
+}
+
 #better-export-pdf .setting-wrapper {
-    flex: 1;
-    /* 1/3 width */
+    flex: 1 0 300px;
+    max-width: 380px;
+    min-width: 280px;
+    min-height: 0;
+    height: 100%;
     overflow-y: auto;
     padding: var(--size-4-4);
-    min-width: 300px;
 }
 
 /* Adjust button width in settings to not be overly wide if they were full width */
@@ -454,7 +539,7 @@
     margin-bottom: var(--size-4-4);
     box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
     width: 100%;
-    /* Ensure wrapper takes full width */
+    flex: 0 0 auto;
 }
 
 /* ====== TikZ Graphical Editor Modal ====== */
@@ -1726,4 +1811,69 @@ div.tikz-editor-modal .modal-close-button {
 
 .tikz-editor-ui .action-btn.secondary:hover {
     background-color: var(--background-modifier-hover);
+}
+
+/* ====== Table Cell Merge & HTML Merged Tables ====== */
+
+.markdown-source-view.mod-cm6 td.texcore-table-cell-selected,
+.markdown-source-view.mod-cm6 th.texcore-table-cell-selected {
+    background-color: var(--table-selection, rgba(120, 140, 255, 0.16));
+    box-shadow: inset 0 0 0 2px var(--table-selection-border-color, var(--interactive-accent));
+}
+
+.texcore-html-table-widget {
+    position: relative;
+    padding: 4px 0;
+}
+
+.texcore-html-table-widget .table-wrapper {
+    overflow-x: auto;
+    width: fit-content;
+    max-width: 100%;
+}
+
+.texcore-html-table-widget .texcore-html-table-edit-btn {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    z-index: 4;
+}
+
+.texcore-html-table-widget:hover .texcore-html-table-edit-btn {
+    opacity: 1;
+}
+
+.markdown-rendered table.texcore-merged-table,
+.markdown-rendered table.texcore-enhanced-html-table {
+    border-collapse: collapse;
+}
+
+.markdown-rendered table.texcore-merged-table th,
+.markdown-rendered table.texcore-merged-table td,
+.markdown-rendered table.texcore-enhanced-html-table th,
+.markdown-rendered table.texcore-enhanced-html-table td {
+    border: var(--table-border-width, 1px) solid var(--table-border-color, var(--background-modifier-border));
+    padding: 4px 12px;
+    vertical-align: middle;
+}
+
+.markdown-rendered table.texcore-merged-table th,
+.markdown-rendered table.texcore-enhanced-html-table th {
+    font-weight: var(--table-header-weight, 600);
+    background-color: var(--table-header-background, transparent);
+}
+
+.texcore-html-table-widget textarea.texcore-inline-cell-input {
+    width: 100%;
+    min-width: 120px;
+    font-family: var(--font-text);
+    font-size: inherit;
+    color: var(--text-normal);
+    background-color: var(--background-primary);
+    border: 1px solid var(--interactive-accent);
+    border-radius: var(--radius-s);
+    padding: 4px 6px;
+    outline: none;
 }

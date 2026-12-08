@@ -106,8 +106,88 @@ export const editorInfoField = StateField.define<unknown>({
   update: (val: unknown) => val
 });
 
-export class Component {}
-export class MarkdownRenderChild extends Component {}
+export const editorLivePreviewField = StateField.define<boolean>({
+  create: () => true,
+  update: (val: boolean) => val
+});
+
+export const loadPdfJs = jest.fn();
+
+export class MenuItem {
+  title = '';
+  icon = '';
+  section = '';
+  clickHandler: (() => unknown) | null = null;
+
+  setTitle(title: string): this {
+    this.title = title;
+    return this;
+  }
+  setIcon(icon: string): this {
+    this.icon = icon;
+    return this;
+  }
+  setSection(section: string): this {
+    this.section = section;
+    return this;
+  }
+  onClick(cb: () => unknown): this {
+    this.clickHandler = cb;
+    return this;
+  }
+}
+
+export class Menu {
+  items: MenuItem[] = [];
+  separators = 0;
+
+  addItem(cb: (item: MenuItem) => unknown): this {
+    const item = new MenuItem();
+    cb(item);
+    this.items.push(item);
+    return this;
+  }
+  addSeparator(): this {
+    this.separators++;
+    return this;
+  }
+  showAtMouseEvent(_evt: MouseEvent): this {
+    return this;
+  }
+}
+
+export class Component {
+  load(): void {}
+  unload(): void {}
+  addChild<T extends Component>(component: T): T {
+    return component;
+  }
+}
+export class MarkdownRenderChild extends Component {
+  constructor(public containerEl?: HTMLElement) {
+    super();
+  }
+}
+export class MarkdownView {
+  file: TFile | null = null;
+  containerEl: HTMLElement =
+    typeof document !== 'undefined' ? document.createElement('div') : ({} as HTMLElement);
+  editor: unknown = {};
+}
+export class MarkdownRenderer {
+  static async render(
+    _app: unknown,
+    markdown: string,
+    el: HTMLElement,
+    _sourcePath: string,
+    _component: Component
+  ): Promise<void> {
+    const p = el.ownerDocument.createElement('p');
+    p.textContent = markdown;
+    el.appendChild(p);
+  }
+  static async postProcess(): Promise<void> {}
+}
 export class Modal {
   contentEl: HTMLElement;
   constructor(public app: unknown) {
@@ -181,7 +261,10 @@ export function setIcon(el: HTMLElement, iconId: string): void {}
 export const activeDocument = typeof document !== 'undefined' ? document : null;
 
 export function renderMath(source: string, display: boolean): HTMLElement {
-  const el = typeof document !== 'undefined' ? document.createElement(display ? 'div' : 'span') : ({} as HTMLElement);
+  const el =
+    typeof document !== 'undefined'
+      ? document.createElement(display ? 'div' : 'span')
+      : ({} as HTMLElement);
   if (el.className !== undefined) {
     el.className = display ? 'math math-block is-loaded' : 'math math-inline is-loaded';
     el.textContent = source;
@@ -192,4 +275,3 @@ export function renderMath(source: string, display: boolean): HTMLElement {
 export function finishRenderMath(): Promise<void> {
   return Promise.resolve();
 }
-

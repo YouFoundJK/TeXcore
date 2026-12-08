@@ -1,4 +1,16 @@
+jest.mock('p-limit', () => ({
+  __esModule: true,
+  default:
+    () =>
+    <T>(fn: () => T) =>
+      fn()
+}));
+
+import { loadPdfJs, TFile } from 'obsidian';
 import { getHeadingTree, modifyDest, fixAnchors } from '../src/features/export-pdf/utils';
+import { buildPrintOptions } from '../src/features/export-pdf/pdf';
+import { ExportConfigModal } from '../src/ui/export-pdf/modal';
+import type LatexReferencer from '../src/main';
 
 function setBodyContent(doc: Document, html: string) {
   const parsed = new DOMParser().parseFromString(html, 'text/html');
@@ -107,6 +119,178 @@ describe('Export PDF Subsystem Unit Tests', () => {
 
       const link = doc.querySelector('a.internal-link') as HTMLAnchorElement;
       expect(link.href).toContain('an://h2-5');
+    });
+  });
+
+  describe('buildPrintOptions', () => {
+    test('builds standard and custom print options accurately', () => {
+      const stdOpts = buildPrintOptions({
+        pageSize: 'A4',
+        marginType: '1',
+        open: true,
+        landscape: true,
+        scale: 80,
+        showTitle: true,
+        displayHeader: true,
+        displayFooter: false,
+        headerTemplate: '<div>Header</div>',
+        footerTemplate: '<div>Footer</div>'
+      });
+
+      expect(stdOpts.pageSize).toBe('A4');
+      expect(stdOpts.landscape).toBe(true);
+      expect(stdOpts.scale).toBeCloseTo(0.8);
+      expect(stdOpts.displayHeaderFooter).toBe(true);
+      expect(stdOpts.headerTemplate).toBe('<div>Header</div>');
+      expect(stdOpts.footerTemplate).toBe('<span></span>');
+      expect(stdOpts.margins).toEqual({ marginType: 'default' });
+
+      const customOpts = buildPrintOptions({
+        pageSize: 'Custom',
+        pageWidth: '254',
+        pageHeight: '508',
+        marginType: '3',
+        marginTop: '25.4',
+        marginBottom: '12.7',
+        marginLeft: '0',
+        marginRight: '25.4',
+        open: false,
+        landscape: false,
+        scale: 300, // out of range -> falls back to 100%
+        showTitle: false,
+        displayHeader: false,
+        displayFooter: false
+      });
+
+      expect(customOpts.pageSize).toEqual({ width: 10, height: 20 });
+      expect(customOpts.scale).toBe(1);
+      expect(customOpts.margins).toEqual({
+        marginType: 'custom',
+        top: 1,
+        bottom: 0.5,
+        left: 0,
+        right: 1
+      });
+    });
+  });
+
+  describe('ExportConfigModal multi-page PDF preview', () => {
+    test('renders all pages (Page 1 through Page N) into scrollable preview cards', async () => {
+      // Polyfill Obsidian's DOM helper methods used by modal preview rendering
+      const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+      if (!proto.empty) {
+        proto.empty = function (this: HTMLElement) {
+          this.innerHTML = '';
+        };
+      }
+      if (!proto.createDiv) {
+        proto.createDiv = function (
+          this: HTMLElement,
+          opts?: { cls?: string; text?: string; attr?: Record<string, string> }
+        ) {
+          const div = this.ownerDocument.createElement('div');
+          if (opts?.cls) div.className = opts.cls;
+          if (opts?.text) div.textContent = opts.text;
+          if (opts?.attr) {
+            for (const [k, v] of Object.entries(opts.attr)) {
+              div.setAttribute(k, v);
+            }
+          }
+          this.appendChild(div);
+          return div;
+        };
+      }
+      if (!proto.createEl) {
+        proto.createEl = function (
+          this: HTMLElement,
+          tag: string,
+          opts?: { cls?: string; text?: string }
+        ) {
+          const el = this.ownerDocument.createElement(tag);
+          if (opts?.cls) el.className = opts.cls;
+          if (opts?.text) el.textContent = opts.text;
+          this.appendChild(el);
+          return el;
+        };
+      }
+
+      const getContextSpy = jest
+        .spyOn(HTMLCanvasElement.prototype, 'getContext')
+        .mockReturnValue({} as unknown as CanvasRenderingContext2D);
+
+      const renderMock = jest.fn().mockReturnValue({ promise: Promise.resolve() });
+      const destroyMock = jest.fn().mockResolvedValue(undefined);
+      const getPageMock = jest.fn().mockImplementation(async (_pageNumber: number) => ({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 595 * scale,
+          height: 842 * scale
+        }),
+        render: renderMock
+      }));
+
+      (loadPdfJs as jest.Mock).mockResolvedValue({
+        getDocument: jest.fn().mockReturnValue({
+          promise: Promise.resolve({
+            numPages: 3,
+            getPage: getPageMock,
+            destroy: destroyMock
+          })
+        })
+      });
+
+      const dummyFile = new TFile();
+      dummyFile.name = 'MultipageNote.md';
+
+      const mockPlugin = {
+        app: {},
+        settings: {
+          showTitle: true,
+          displayHeader: true,
+          displayFooter: true,
+          headerTemplate: '<div>Header</div>',
+          footerTemplate: '<div>Footer</div>'
+        }
+      } as unknown as LatexReferencer;
+
+      const modal = new ExportConfigModal(mockPlugin, dummyFile);
+      (modal as unknown as { isModalOpen: boolean }).isModalOpen = true;
+      modal.previewDiv = document.createElement('div');
+      modal.webviewHostEl = document.createElement('div');
+      modal.docs = [{ doc, frontMatter: {}, file: dummyFile }];
+
+      const printToPDFMock = jest.fn().mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer);
+      const fakeWebview = document.createElement('div') as unknown as HTMLIFrameElement & {
+        executeJavaScript(script: string): Promise<[number, number]>;
+        insertCSS(css: string): Promise<void>;
+        openDevTools(): void;
+        printToPDF(options: Record<string, unknown>): Promise<ArrayBuffer>;
+      };
+      fakeWebview.printToPDF = printToPDFMock;
+      modal.webviews = [fakeWebview];
+
+      await modal.renderPdfPreview();
+
+      expect(printToPDFMock).toHaveBeenCalledTimes(1);
+      expect(getPageMock).toHaveBeenCalledTimes(3);
+      expect(renderMock).toHaveBeenCalledTimes(3);
+      expect(getPageMock).toHaveBeenNthCalledWith(1, 1);
+      expect(getPageMock).toHaveBeenNthCalledWith(2, 2);
+      expect(getPageMock).toHaveBeenNthCalledWith(3, 3);
+
+      const pageCards = modal.previewDiv.querySelectorAll('.pdf-page-card');
+      expect(pageCards.length).toBe(3);
+
+      const canvases = modal.previewDiv.querySelectorAll('canvas.pdf-page-canvas');
+      expect(canvases.length).toBe(3);
+
+      const footers = Array.from(modal.previewDiv.querySelectorAll('.pdf-page-footer')).map(
+        f => f.textContent
+      );
+      expect(footers).toEqual(['Page 1 of 3', 'Page 2 of 3', 'Page 3 of 3']);
+
+      modal.onClose();
+      expect(destroyMock).toHaveBeenCalledTimes(1);
+      getContextSpy.mockRestore();
     });
   });
 });

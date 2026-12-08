@@ -193,10 +193,7 @@ export const createLivePreviewLinkRendererPlugin = (plugin: LatexReferencer): Ex
             docContent ??= state.doc.toString();
             const outLinkMathLink = getMathLink(plugin, linkText, sourcePath, docContent);
 
-            if (
-              outLinkMathLink &&
-              !selectionAndRangeOverlap(state.selection, fullFrom, fullTo)
-            ) {
+            if (outLinkMathLink && !selectionAndRangeOverlap(state.selection, fullFrom, fullTo)) {
               builder.add(
                 fullFrom,
                 fullTo,

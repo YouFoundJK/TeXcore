@@ -44,12 +44,29 @@ export function getAllStyles() {
 const CSS_PATCH = `
 /* ---------- css patch ---------- */
 
+html,
 body {
-  overflow: auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow: visible !important;
+}
+.print,
+.print .markdown-preview-view {
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow: visible !important;
 }
 @media print {
+  html,
+  body,
+  .print,
   .print .markdown-preview-view {
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
   .md-print-anchor, .blockid {
     white-space: pre !important;

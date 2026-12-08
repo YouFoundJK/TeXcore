@@ -19,6 +19,7 @@ import { MarkdownView } from 'obsidian';
 import LatexReferencer from 'main';
 import { processInternalLink } from './reading-view-linker';
 import { fixMathBrInContainer } from '../equations/reading-view-equations';
+import { enhanceHtmlTablesInContainer } from '../../features/table-merge/html-table-renderer';
 
 /**
  * Process all equation links within a given HTML element, stripping any
@@ -85,12 +86,14 @@ function scanExistingCallouts(plugin: LatexReferencer): void {
 }
 
 /**
- * Scan all existing table blocks in the DOM and fix any broken equation formatting.
+ * Scan all existing table blocks in the DOM and fix any broken equation formatting
+ * as well as enhance any unrendered HTML tables.
  */
-function scanExistingTables(): void {
+function scanExistingTables(plugin: LatexReferencer): void {
   const tableBlocks = activeDocument.querySelectorAll('.cm-table-widget, .markdown-rendered table');
   for (const block of tableBlocks) {
     if (block.instanceOf(HTMLElement)) {
+      void enhanceHtmlTablesInContainer(block, plugin);
       fixMathBrInContainer(block);
     }
   }
@@ -127,6 +130,7 @@ export function setupDOMObserver(plugin: LatexReferencer): () => void {
       window.requestAnimationFrame(() => {
         for (const node of nodesToFix) {
           if (node.isConnected) {
+            void enhanceHtmlTablesInContainer(node, plugin);
             fixMathBrInContainer(node);
           }
         }
@@ -135,6 +139,7 @@ export function setupDOMObserver(plugin: LatexReferencer): () => void {
       window.setTimeout(() => {
         for (const node of nodesToFix) {
           if (node.isConnected) {
+            void enhanceHtmlTablesInContainer(node, plugin);
             fixMathBrInContainer(node);
           }
         }
@@ -150,12 +155,12 @@ export function setupDOMObserver(plugin: LatexReferencer): () => void {
   plugin.app.workspace.onLayoutReady(() => {
     window.setTimeout(() => {
       scanExistingCallouts(plugin);
-      scanExistingTables();
+      scanExistingTables(plugin);
     }, 1000);
   });
 
   const leafChangeRef = plugin.app.workspace.on('active-leaf-change', () => {
-    window.setTimeout(() => scanExistingTables(), 200);
+    window.setTimeout(() => scanExistingTables(plugin), 200);
   });
 
   return () => {
