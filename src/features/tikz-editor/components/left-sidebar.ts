@@ -1,6 +1,12 @@
 import { setIcon } from 'obsidian';
-import { type TikzEditorContext, type ComponentTemplate } from '../types';
+import {
+  type ComponentTemplate,
+  type EditorTool,
+  type LineStyleType,
+  type TikzEditorContext
+} from '../types';
 import { AssetsManager } from '../assets-manager';
+import { WIRE_STYLE_OPTIONS } from '../constants';
 
 export class LeftSidebar {
   private activeLibraryTab: 'basic' | 'all' = 'basic';
@@ -10,81 +16,58 @@ export class LeftSidebar {
     private containerEl: HTMLElement
   ) {}
 
-  public render() {
+  public render(): void {
     this.containerEl.empty();
 
-    // 1. Toolbar
+    // 1. Primary Drawing Toolbar
     const toolbar = this.containerEl.createDiv({ cls: 'toolbar' });
 
-    // Helper to add tool button
-    const addToolBtn = (
-      tool: 'select' | 'wire' | 'text' | 'erase',
-      label: string,
-      iconName: string
-    ) => {
+    const addToolBtn = (tool: EditorTool, label: string, iconName: string) => {
       const btn = toolbar.createEl('button', { cls: 'tool-btn', title: label });
       setIcon(btn, iconName);
-
       if (this.context.getActiveTool() === tool) btn.addClass('active');
-      btn.onclick = () => {
-        this.context.handleSelectTool(tool);
-      };
+      btn.onclick = () => this.context.handleSelectTool(tool);
     };
 
-    addToolBtn('select', 'Select / Move [V]', 'mouse-pointer-2');
+    addToolBtn('select', 'Select / move [V]', 'mouse-pointer-2');
 
-    // Wire button
     const wireBtn = toolbar.createEl('button', { cls: 'tool-btn', title: 'Wire [w]' });
-
     wireBtn.createDiv({ cls: 'wire-icon' });
     if (this.context.getActiveTool() === 'wire') wireBtn.addClass('active');
-    wireBtn.onclick = () => {
-      this.context.handleSelectTool('wire');
-    };
+    wireBtn.onclick = () => this.context.handleSelectTool('wire');
 
+    addToolBtn('polyline', 'Polyline / polygon [P]', 'pentagon');
+    addToolBtn('curve', 'Curved wire [C]', 'spline');
+    addToolBtn('rect', 'Rectangle [R]', 'square');
+    addToolBtn('circle', 'Circle [O]', 'circle');
     addToolBtn('text', 'Text [T]', 'type');
     addToolBtn('erase', 'Eraser [E]', 'eraser');
 
-    toolbar.createDiv({ cls: 'divider' });
+    // 1b. Snapping bar (clean dedicated compact row)
+    const snapBar = this.containerEl.createDiv({ cls: 'snap-toolbar' });
+    snapBar.createSpan({ cls: 'snap-label', text: 'Snap' });
+    const activeSnap = this.context.getSnappingMode();
 
-    // Snap to grid (Full)
-    const snapBtn = toolbar.createEl('button', {
-      cls: 'tool-btn',
-      title: 'Snap to grid (full) [g]'
-    });
-    setIcon(snapBtn, 'grid-3x3');
-
-    if (this.context.isSnapToGrid() && !this.context.isHalfGrid()) snapBtn.addClass('active');
-    snapBtn.onclick = () => {
-      this.context.setSnappingMode('grid');
+    const addSnapBtn = (
+      mode: 'grid' | 'half' | 'quarter' | 'none',
+      text: string,
+      title: string
+    ) => {
+      const btn = snapBar.createEl('button', {
+        cls: `snap-btn${activeSnap === mode ? ' active' : ''}`,
+        text,
+        title
+      });
+      btn.onclick = () => this.context.setSnappingMode(mode);
     };
 
-    // Half grid
-    const halfGridBtn = toolbar.createEl('button', {
-      cls: 'tool-btn text-toggle',
-      title: 'Snap to half grid [h]'
-    });
-    halfGridBtn.textContent = '.5';
-    if (this.context.isSnapToGrid() && this.context.isHalfGrid()) halfGridBtn.addClass('active');
-    halfGridBtn.onclick = () => {
-      this.context.setSnappingMode('half');
-    };
-
-    // Unsnapped / Free movement
-    const unsnapBtn = toolbar.createEl('button', {
-      cls: 'tool-btn',
-      title: 'Unsnapped (free movement) [u]'
-    });
-    setIcon(unsnapBtn, 'sliders-horizontal');
-
-    if (!this.context.isSnapToGrid()) unsnapBtn.addClass('active');
-    unsnapBtn.onclick = () => {
-      this.context.setSnappingMode('none');
-    };
+    addSnapBtn('grid', '1', 'Snap to full grid [G]');
+    addSnapBtn('half', '.5', 'Snap to half grid [H]');
+    addSnapBtn('quarter', '.25', 'Snap to quarter grid [Q]');
+    addSnapBtn('none', 'Free', 'Unsnapped (free movement) [U]');
 
     // 2. Search
     const searchBox = this.containerEl.createDiv({ cls: 'search-box' });
-
     const searchIconSpan = searchBox.createSpan({ cls: 'search-icon' });
     setIcon(searchIconSpan, 'search');
     const searchInput = searchBox.createEl('input', {
@@ -131,9 +114,7 @@ export class LeftSidebar {
     // 4. Packages Footer
     const pkgSection = this.containerEl.createDiv({ cls: 'packages-section' });
     const pkgHeader = pkgSection.createDiv({ cls: 'packages-header' });
-
     const pkgTitle = pkgHeader.createDiv({ cls: 'title' });
-
     const pkgTitleSpan = pkgTitle.createSpan();
     setIcon(pkgTitleSpan, 'package');
     pkgTitle.createSpan({ text: ' Packages' });
@@ -143,22 +124,16 @@ export class LeftSidebar {
       title: 'Manage packages'
     });
     setIcon(addPkgBtn, 'plus');
-    addPkgBtn.onclick = () => {
-      this.context.togglePackageManager();
-    };
+    addPkgBtn.onclick = () => this.context.togglePackageManager();
 
-    // Package popover if active
     if (this.context.isShowPackageManager()) {
       const popover = pkgSection.createDiv({ cls: 'pkg-manager' });
       const popHeader = popover.createDiv({ cls: 'pkg-manager-header' });
       popHeader.createSpan({ text: 'Manage packages' });
 
       const closePopover = popHeader.createEl('button', { cls: 'close-btn' });
-
       closePopover.textContent = '×';
-      closePopover.onclick = () => {
-        this.context.togglePackageManager();
-      };
+      closePopover.onclick = () => this.context.togglePackageManager();
 
       const pkgList = popover.createDiv({ cls: 'pkg-list' });
       this.context.getPackages().forEach(pkg => {
@@ -170,7 +145,7 @@ export class LeftSidebar {
         const actions = item.createDiv({ cls: 'pkg-actions' });
         if (pkg.installed) {
           const btn = actions.createEl('button', { cls: 'pkg-btn uninstall', text: 'Remove' });
-          btn.onclick = () => this.context.handleUninstallPackage(pkg.name);
+          btn.onclick = () => void this.context.handleUninstallPackage(pkg.name);
         } else if (this.context.getInstallingPackage() === pkg.name) {
           const btn = actions.createEl('button', { cls: 'pkg-btn loading' });
           btn.disabled = true;
@@ -178,50 +153,47 @@ export class LeftSidebar {
           setIcon(spinSpan, 'loader');
         } else {
           const btn = actions.createEl('button', { cls: 'pkg-btn install', text: 'Install' });
-          btn.onclick = () => this.context.handleInstallPackage(pkg.name);
+          btn.onclick = () => void this.context.handleInstallPackage(pkg.name);
         }
       });
     }
   }
 
-  private renderLibraryList() {
+  private renderLibraryList(): void {
     const libraryContainer = this.containerEl.querySelector('.library') as HTMLElement;
     if (!libraryContainer) return;
     libraryContainer.empty();
 
-    // Category components builder
     const core = AssetsManager.getCoreComponents();
-    const extra = this.context
+    const installedExtra = this.context
       .getPackages()
       .filter(p => p.installed)
       .flatMap(p => p.components);
-    const all = [...core, ...extra];
+    const all = [...core, ...installedExtra];
 
     const pinnedComponents = this.context.getPinnedComponents();
+    const coreBasic = core.filter(c => c.category === 'Basic');
     const pinned = all.filter(
-      c => pinnedComponents.includes(c.name) && !core.some(coreComp => coreComp.name === c.name)
+      c => pinnedComponents.includes(c.name) && !coreBasic.some(bc => bc.name === c.name)
     );
-    const basic = [...core, ...pinned];
 
     const searchQuery = this.context.getSearchQuery().trim().toLowerCase();
-
     const categoriesMap = new Map<string, ComponentTemplate[]>();
 
     if (this.activeLibraryTab === 'basic') {
-      // Basic Tab: Show commonly used (basic) components, optionally filtered by search
-      const filteredBasic = searchQuery
-        ? basic.filter(
+      const source = searchQuery ? all : [...coreBasic, ...pinned];
+      const filtered = searchQuery
+        ? source.filter(
             c =>
               c.name.toLowerCase().includes(searchQuery) ||
               c.category.toLowerCase().includes(searchQuery)
           )
-        : basic;
+        : source;
 
-      if (filteredBasic.length > 0) {
-        categoriesMap.set('Basic', filteredBasic);
+      if (filtered.length > 0) {
+        categoriesMap.set('Basic', filtered);
       }
     } else {
-      // All Tab: Show all components grouped by their categories
       const filteredAll = searchQuery
         ? all.filter(
             c =>
@@ -231,15 +203,11 @@ export class LeftSidebar {
         : all;
 
       filteredAll.forEach(c => {
-        // Core components are displayed under 'Basic'
-        const category = core.some(coreComp => coreComp.name === c.name) ? 'Basic' : c.category;
-
-        if (!categoriesMap.has(category)) {
-          categoriesMap.set(category, []);
-        }
-        const catList = categoriesMap.get(category);
-        if (catList && !catList.some(comp => comp.name === c.name)) {
-          catList.push(c);
+        const category = c.category || 'Basic';
+        const list = categoriesMap.get(category) ?? [];
+        if (!list.some(item => item.name === c.name)) {
+          list.push(c);
+          categoriesMap.set(category, list);
         }
       });
     }
@@ -247,7 +215,7 @@ export class LeftSidebar {
     if (categoriesMap.size === 0) {
       libraryContainer.createDiv({
         cls: 'empty-library',
-        text: 'No components found. Try installing packages!'
+        text: 'No components found. Try installing packages.'
       });
       return;
     }
@@ -264,18 +232,18 @@ export class LeftSidebar {
           attr: { role: 'button', tabindex: '0', title: `Click to select ${comp.name}` }
         });
 
-        // Pin button for non-core packages if search active
-        if (searchQuery.trim() && !core.some(coreComp => coreComp.name === comp.name)) {
+        // Pin button for any non-Basic component (visible on hover or when pinned)
+        if (!coreBasic.some(bc => bc.name === comp.name)) {
           const isPinned = pinnedComponents.includes(comp.name);
           const pinBtn = card.createEl('button', {
             cls: `pin-btn${isPinned ? ' pinned' : ''}`,
-            title: isPinned ? 'Pinned in Basic' : 'Pin to Basic'
+            title: isPinned ? 'Unpin from Basic' : 'Pin to Basic'
           });
           setIcon(pinBtn, 'pin');
           pinBtn.onclick = e => {
             e.stopPropagation();
             if (isPinned) {
-              this.context.setPinnedComponents(pinnedComponents.filter(name => name !== comp.name));
+              this.context.setPinnedComponents(pinnedComponents.filter(n => n !== comp.name));
             } else {
               this.context.setPinnedComponents([...pinnedComponents, comp.name]);
             }
@@ -289,9 +257,9 @@ export class LeftSidebar {
           : comp.svgMarkup;
 
         const svgContainer = card.createDiv({ cls: 'svg-container' });
-        const compSvgParser = new DOMParser();
-        const compSvgDoc = compSvgParser.parseFromString(svgMarkup, 'text/html');
-        const svgNode = compSvgDoc.querySelector('svg');
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(svgMarkup, 'text/html');
+        const svgNode = doc.querySelector('svg');
         if (svgNode) {
           svgContainer.appendChild(activeDocument.importNode(svgNode, true));
         }
@@ -300,31 +268,22 @@ export class LeftSidebar {
         if (isWire) {
           const styleSelect = card.createEl('select', { cls: 'comp-style-select' });
           styleSelect.title = 'Select wire style';
-          const wireStyles: { value: 'solid' | 'dashed' | 'dotted' | 'crossed'; label: string }[] =
-            [
-              { value: 'solid', label: 'Solid' },
-              { value: 'dashed', label: 'Dashed' },
-              { value: 'dotted', label: 'Dotted' },
-              { value: 'crossed', label: 'Crossed' }
-            ];
           const activeWireStyle = this.context.getActiveWireStyle();
-          wireStyles.forEach(s => {
+          WIRE_STYLE_OPTIONS.forEach(s => {
             const opt = styleSelect.createEl('option', { value: s.value, text: s.label });
             if (activeWireStyle === s.value) opt.selected = true;
           });
           styleSelect.onclick = e => e.stopPropagation();
           styleSelect.onchange = e => {
             e.stopPropagation();
-            const val = styleSelect.value as 'solid' | 'dashed' | 'dotted' | 'crossed';
+            const val = styleSelect.value as LineStyleType;
             this.context.setActiveWireStyle(val);
             this.context.handleSelectTool('wire');
             this.render();
           };
         }
 
-        card.onclick = () => {
-          this.context.handleSelectTemplate(comp);
-        };
+        card.onclick = () => this.context.handleSelectTemplate(comp);
         card.onkeydown = e => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -333,22 +292,40 @@ export class LeftSidebar {
         };
       });
     });
+
+    // Quick-install hints for uninstalled packages inside All tab
+    if (this.activeLibraryTab === 'all' && !searchQuery) {
+      const uninstalled = this.context.getPackages().filter(p => !p.installed);
+      if (uninstalled.length > 0) {
+        const moreSection = libraryContainer.createDiv({ cls: 'category-section' });
+        moreSection.createDiv({ cls: 'category-header', text: 'More packages' });
+        uninstalled.forEach(pkg => {
+          const row = moreSection.createDiv({ cls: 'pkg-item' });
+          row.createDiv({ cls: 'pkg-name', text: pkg.displayName });
+          const btn = row.createEl('button', { cls: 'pkg-btn install', text: 'Enable' });
+          btn.onclick = () => void this.context.handleInstallPackage(pkg.name);
+        });
+      }
+    }
   }
 
-  public updateToolbarClasses() {
+  public updateToolbarClasses(): void {
     const toolbar = this.containerEl.querySelector('.toolbar');
     if (!toolbar) return;
     toolbar.querySelectorAll('.tool-btn').forEach(btn => btn.removeClass('active'));
 
     const activeTool = this.context.getActiveTool();
-    const selectBtn = toolbar.querySelector('button[title^="Select / Move"]');
-    const wireBtn = toolbar.querySelector('button[title^="Wire"]');
-    const textBtn = toolbar.querySelector('button[title^="Text"]');
-    const eraseBtn = toolbar.querySelector('button[title^="Eraser"]');
-
-    if (activeTool === 'select' && selectBtn) selectBtn.addClass('active');
-    if (activeTool === 'wire' && wireBtn) wireBtn.addClass('active');
-    if (activeTool === 'text' && textBtn) textBtn.addClass('active');
-    if (activeTool === 'erase' && eraseBtn) eraseBtn.addClass('active');
+    const map: Record<EditorTool, string> = {
+      select: 'button[title^="Select"]',
+      wire: 'button[title^="Wire"]',
+      polyline: 'button[title^="Polyline"]',
+      curve: 'button[title^="Curved wire"]',
+      rect: 'button[title^="Rectangle"]',
+      circle: 'button[title^="Circle"]',
+      text: 'button[title^="Text"]',
+      erase: 'button[title^="Eraser"]'
+    };
+    const btn = toolbar.querySelector(map[activeTool]);
+    if (btn) btn.addClass('active');
   }
 }

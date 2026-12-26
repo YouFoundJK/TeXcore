@@ -14,6 +14,16 @@ const BLACK_VALUES = new Set([
   'rgb(0%, 0%, 0%)'
 ]);
 
+const WHITE_VALUES = new Set([
+  'white',
+  '#fff',
+  '#ffffff',
+  'rgb(255,255,255)',
+  'rgb(255, 255, 255)',
+  'rgb(100%,100%,100%)',
+  'rgb(100%, 100%, 100%)'
+]);
+
 export class TikzRenderer {
   private loader: TikzJaxLoader;
   private tikzjaxCss = '';
@@ -148,6 +158,8 @@ export class TikzRenderer {
       const fill = el.getAttribute('fill')?.trim().toLowerCase();
       if (fill && BLACK_VALUES.has(fill)) {
         el.setAttribute('fill', 'currentColor');
+      } else if (fill && WHITE_VALUES.has(fill)) {
+        el.setAttribute('fill', 'var(--background-primary)');
       } else if (el.tagName.toLowerCase() === 'text' && !fill) {
         el.setAttribute('fill', 'currentColor');
       }
@@ -179,11 +191,56 @@ export class TikzRenderer {
     if (
       (cleaned.includes('crosses') ||
         cleaned.includes('decorate') ||
+        cleaned.includes('coil') ||
+        cleaned.includes('zigzag') ||
+        cleaned.includes('snake') ||
         cleaned.includes('decorations.pathmorphing') ||
         cleaned.includes('decorations.shapes')) &&
       !cleaned.includes('decorations.pathmorphing')
     ) {
       cleaned = `\\usetikzlibrary{decorations.pathmorphing,decorations.shapes}\n${cleaned}`;
+    }
+
+    if (
+      (cleaned.includes('pattern=') || cleaned.includes('patterns')) &&
+      !cleaned.includes('usetikzlibrary{patterns') &&
+      !cleaned.includes(',patterns')
+    ) {
+      cleaned = `\\usetikzlibrary{patterns}\n${cleaned}`;
+    }
+
+    if (
+      cleaned.includes('state') &&
+      (cleaned.includes('initial') || cleaned.includes('accepting')) &&
+      !cleaned.includes('automata')
+    ) {
+      cleaned = `\\usetikzlibrary{automata}\n${cleaned}`;
+    }
+
+    if (
+      (cleaned.includes('and gate US') ||
+        cleaned.includes('or gate US') ||
+        cleaned.includes('not gate US') ||
+        cleaned.includes('nand gate US') ||
+        cleaned.includes('nor gate US') ||
+        cleaned.includes('xor gate US') ||
+        cleaned.includes('xnor gate US')) &&
+      !cleaned.includes('circuits.logic.US')
+    ) {
+      cleaned = `\\usetikzlibrary{circuits.logic.US}\n${cleaned}`;
+    }
+
+    if (
+      (cleaned.includes('diamond') ||
+        cleaned.includes('trapezium') ||
+        cleaned.includes('cylinder')) &&
+      !cleaned.includes('shapes.geometric')
+    ) {
+      cleaned = `\\usetikzlibrary{shapes.geometric}\n${cleaned}`;
+    }
+
+    if (cleaned.includes('cloud') && !cleaned.includes('shapes.symbols')) {
+      cleaned = `\\usetikzlibrary{shapes.symbols}\n${cleaned}`;
     }
 
     return cleaned;

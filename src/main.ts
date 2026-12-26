@@ -242,6 +242,48 @@ export default class LatexReferencer extends Plugin {
     });
 
     this.addCommand({
+      id: 'open-tikz-graphical-editor',
+      name: 'Open TikZ graphical editor',
+      editorCallback: (editor: Editor, ctx: MarkdownView | MarkdownFileInfo) => {
+        const view = ctx instanceof MarkdownView ? ctx : null;
+        void (async () => {
+          const { findTikzBlockAtPos } = await import('utils/cm-utils');
+          const { TikzEditorModal } = await import('./features/tikz-editor/tikz-editor-modal');
+          const cmView = view
+            ? (view.editor as unknown as { cm?: import('@codemirror/view').EditorView }).cm
+            : undefined;
+          const blockRange = cmView
+            ? findTikzBlockAtPos(cmView.state.doc, cmView.state.selection.main.head)
+            : null;
+          const initialPos = blockRange?.from ?? cmView?.state.selection.main.head ?? 0;
+          const initialSource = blockRange?.source ?? '';
+          new TikzEditorModal(this.app, this, initialSource, (newSource: string) => {
+            if (blockRange && cmView) {
+              const liveRange = findTikzBlockAtPos(cmView.state.doc, initialPos) ?? blockRange;
+              const prefixed = liveRange.calloutPrefix
+                ? newSource
+                    .split('\n')
+                    .map(line => `${liveRange.calloutPrefix}${line}`)
+                    .join('\n')
+                : newSource;
+              cmView.dispatch({
+                changes: {
+                  from: liveRange.from,
+                  to: liveRange.to,
+                  insert: liveRange.isEmpty ? `${prefixed}\n` : prefixed
+                }
+              });
+              showNotice('TikZ block updated.');
+            } else {
+              editor.replaceSelection(`\`\`\`tikz\n${newSource}\n\`\`\`\n`);
+              showNotice('TikZ block inserted.');
+            }
+          }).open();
+        })();
+      }
+    });
+
+    this.addCommand({
       id: 'search-equations',
       name: 'Search equations in active note',
       checkCallback: (checking: boolean) => {

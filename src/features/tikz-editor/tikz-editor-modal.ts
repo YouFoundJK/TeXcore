@@ -2,18 +2,31 @@ import { App, Modal, setIcon } from 'obsidian';
 import LatexReferencer from 'main';
 import { AssetsManager } from './assets-manager';
 import {
-  type EditorElement,
   type ComponentTemplate,
+  type EditorElement,
+  type EditorTool,
+  type LineStyleType,
+  type SelectedVertex,
+  type SnappingMode,
   type TikzEditorContext,
-  type TikzPackage,
-  type SelectedVertex
+  type TikzPackage
 } from './types';
-import { showNotice, setCssProps } from 'utils/obsidian';
+import { setCssProps, showNotice } from 'utils/obsidian';
 import { LeftSidebar } from './components/left-sidebar';
 import { CanvasGrid } from './components/canvas-grid';
 import { RightSidebar } from './components/right-sidebar';
 import { HistoryManager } from './utils/history-manager';
 import { TikzCodec } from './utils/tikz-codec';
+import {
+  alignElements,
+  distributeElements,
+  flipElements,
+  getElementBounds,
+  reorderElements,
+  repeatElementsArray,
+  rotateSelection90
+} from './utils/transform-tools';
+import { SVG_NS } from './constants';
 
 export class TikzEditorModal extends Modal implements TikzEditorContext {
   // Constants
@@ -33,12 +46,11 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
 
   // State variables
   private elements: EditorElement[] = [];
-  private activeTool: 'select' | 'wire' | 'text' | 'erase' = 'select';
-  private activeWireStyle: 'solid' | 'dashed' | 'dotted' | 'crossed' = 'solid';
+  private activeTool: EditorTool = 'select';
+  private activeWireStyle: LineStyleType = 'solid';
   private activeTemplate: ComponentTemplate | null = null;
   private selectedVertices: SelectedVertex[] = [];
-  private snapToGrid = true;
-  private halfGrid = true;
+  private snappingMode: SnappingMode = 'half';
   private pictureOptions = '';
   private preambleLines: string[] = [];
   private passthroughStatements: string[] = [];
@@ -47,6 +59,10 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   private panX = 0;
   private panY = 0;
   private copiedElements: EditorElement[] = [];
+  private pasteCount = 0;
+  private cleanupActivePan: (() => void) | null = null;
+  private livePreviewOpen = false;
+  private livePreviewTimer: number | null = null;
 
   // Panning state
   private isSpacePressed = false;
@@ -80,6 +96,8 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   private canvasWorkspaceEl!: HTMLDivElement;
   private wiresOverlayEl!: SVGElement;
   private rightSidebarEl!: HTMLDivElement;
+  private livePreviewCardEl: HTMLDivElement | null = null;
+  private livePreviewBodyEl: HTMLDivElement | null = null;
 
   constructor(
     app: App,
@@ -103,63 +121,90 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   getPlugin(): LatexReferencer {
     return this.plugin;
   }
-  getElements() {
+  getElements(): EditorElement[] {
     return this.elements;
   }
-  setElements(elements: EditorElement[]) {
+  setElements(elements: EditorElement[]): void {
     this.elements = elements;
   }
-  getActiveTool() {
+  getActiveTool(): EditorTool {
     return this.activeTool;
   }
-  getActiveWireStyle() {
+  getActiveWireStyle(): LineStyleType {
     return this.activeWireStyle;
   }
-  setActiveWireStyle(style: 'solid' | 'dashed' | 'dotted' | 'crossed') {
+  setActiveWireStyle(style: LineStyleType): void {
     this.activeWireStyle = style;
   }
-  getActiveTemplate() {
+  getActiveTemplate(): ComponentTemplate | null {
     return this.activeTemplate;
   }
-  getSelectedVertices() {
+  getSelectedVertices(): SelectedVertex[] {
     return this.selectedVertices;
   }
-  setSelectedVertices(vertices: SelectedVertex[]) {
+  setSelectedVertices(vertices: SelectedVertex[]): void {
     this.selectedVertices = vertices;
   }
-  isSnapToGrid() {
-    return this.snapToGrid;
+  isSnapToGrid(): boolean {
+    return this.snappingMode !== 'none';
   }
-  isHalfGrid() {
-    return this.halfGrid;
+  isHalfGrid(): boolean {
+    return this.snappingMode === 'half';
   }
-  getPictureOptions() {
+  getSnappingMode(): SnappingMode {
+    return this.snappingMode;
+  }
+  getSnapStepPx(): number {
+    if (this.snappingMode === 'quarter') return this.PX_PER_UNIT / 4;
+    if (this.snappingMode === 'half') return this.PX_PER_UNIT / 2;
+    return this.PX_PER_UNIT;
+  }
+  getPictureOptions(): string {
     return this.pictureOptions;
   }
-  getZoom() {
+  getPassthroughStatements(): string[] {
+    return this.passthroughStatements;
+  }
+  setPassthroughStatements(stmts: string[]): void {
+    this.passthroughStatements = stmts;
+  }
+  isLivePreviewOpen(): boolean {
+    return this.livePreviewOpen;
+  }
+  toggleLivePreview(): void {
+    this.livePreviewOpen = !this.livePreviewOpen;
+    this.updateLivePreviewVisibility();
+    if (this.livePreviewOpen) this.scheduleLivePreviewRender(0);
+    const btn = this.contentEl?.querySelector('button[title^="Live TikZ preview"]');
+    if (btn) {
+      if (this.livePreviewOpen) btn.addClass('active');
+      else btn.removeClass('active');
+    }
+  }
+  getZoom(): number {
     return this.zoom;
   }
-  setZoom(zoom: number) {
+  setZoom(zoom: number): void {
     this.zoom = zoom;
     this.updateWorkspaceTransform();
   }
-  getPan() {
+  getPan(): { x: number; y: number } {
     return { x: this.panX, y: this.panY };
   }
-  setPan(x: number, y: number) {
+  setPan(x: number, y: number): void {
     this.panX = x;
     this.panY = y;
     this.updateWorkspaceTransform();
   }
-  updateWorkspaceTransform() {
+  updateWorkspaceTransform(): void {
     if (this.canvasWorkspaceEl) {
       this.canvasWorkspaceEl.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.zoom})`;
     }
   }
-  resetView() {
+
+  resetView(): void {
     const w = this.canvasContainerEl?.clientWidth || 800;
     const h = this.canvasContainerEl?.clientHeight || 600;
-    this.zoom = 1.0;
 
     if (this.elements.length > 0) {
       let minX = Infinity;
@@ -167,99 +212,103 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       let maxX = -Infinity;
       let maxY = -Infinity;
       for (const el of this.elements) {
-        minX = Math.min(minX, el.x, el.x2 ?? el.x);
-        minY = Math.min(minY, el.y, el.y2 ?? el.y);
-        maxX = Math.max(maxX, el.x, el.x2 ?? el.x);
-        maxY = Math.max(maxY, el.y, el.y2 ?? el.y);
+        const b = getElementBounds(el, this.PX_PER_UNIT);
+        minX = Math.min(minX, b.minX);
+        minY = Math.min(minY, b.minY);
+        maxX = Math.max(maxX, b.maxX);
+        maxY = Math.max(maxY, b.maxY);
       }
+      const spanW = Math.max(120, maxX - minX + 120);
+      const spanH = Math.max(120, maxY - minY + 120);
+      const fitZoom = Math.min(1.5, Math.max(0.4, Math.min(w / spanW, h / spanH)));
+      this.zoom = Number(fitZoom.toFixed(2));
       const cx = (minX + maxX) / 2;
       const cy = (minY + maxY) / 2;
       this.panX = Math.round(w / 2 - cx * this.zoom);
       this.panY = Math.round(h / 2 - cy * this.zoom);
     } else {
+      this.zoom = 1.0;
       this.panX = Math.round(w / 2 - (this.ORIGIN_X + 2.5 * this.PX_PER_UNIT) * this.zoom);
       this.panY = Math.round(h / 2 - (this.ORIGIN_Y - 0.5 * this.PX_PER_UNIT) * this.zoom);
     }
 
     const zoomLabel = this.contentEl?.querySelector('.zoom-label');
     if (zoomLabel) {
-      zoomLabel.textContent = '100%';
+      zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
     }
     this.updateWorkspaceTransform();
   }
-  getSearchQuery() {
+
+  getSearchQuery(): string {
     return this.searchQuery;
   }
-  setSearchQuery(query: string) {
+  setSearchQuery(query: string): void {
     this.searchQuery = query;
   }
-  isShowPackageManager() {
+  isShowPackageManager(): boolean {
     return this.showPackageManager;
   }
-  setShowPackageManager(show: boolean) {
+  setShowPackageManager(show: boolean): void {
     this.showPackageManager = show;
   }
-  getPackages() {
+  getPackages(): TikzPackage[] {
     return this.packages;
   }
-  getInstallingPackage() {
+  getInstallingPackage(): string | null {
     return this.installingPackage;
   }
-  getPinnedComponents() {
+  getPinnedComponents(): string[] {
     return this.pinnedComponents;
   }
-  setPinnedComponents(pinned: string[]) {
+  setPinnedComponents(pinned: string[]): void {
     this.pinnedComponents = pinned;
     this.plugin.settings.pinnedTikzComponents = pinned;
     void this.plugin.saveSettings();
   }
-  getActiveTab() {
+  getActiveTab(): 'edit' | 'code' {
     return this.activeTab;
   }
-  getEditableCode() {
+  getEditableCode(): string {
     return this.editableCode;
   }
-  setEditableCode(code: string) {
+  setEditableCode(code: string): void {
     this.editableCode = code;
   }
-  isCodeDirty() {
+  isCodeDirty(): boolean {
     return this.codeDirty;
   }
-  setCodeDirty(dirty: boolean) {
+  setCodeDirty(dirty: boolean): void {
     this.codeDirty = dirty;
   }
-  getOnSaveCallback() {
+  getOnSaveCallback(): ((newSource: string) => void) | undefined {
     return this.onSaveCallback;
   }
 
-  // Helper coordinate conversions
-  toCanvasX(x: number) {
+  // Coordinate conversions
+  toCanvasX(x: number): number {
     return this.ORIGIN_X + x * this.PX_PER_UNIT;
   }
-
-  toCanvasY(y: number) {
+  toCanvasY(y: number): number {
     return this.ORIGIN_Y - y * this.PX_PER_UNIT;
   }
-
-  fromCanvasX(x: number) {
+  fromCanvasX(x: number): number {
     return (x - this.ORIGIN_X) / this.PX_PER_UNIT;
   }
-
-  fromCanvasY(y: number) {
+  fromCanvasY(y: number): number {
     return -(y - this.ORIGIN_Y) / this.PX_PER_UNIT;
   }
-
-  createId() {
+  createId(): string {
     return `elem_${Math.random().toString(36).substring(2, 9)}`;
   }
 
   // History operations
-  saveHistoryState() {
+  saveHistoryState(): void {
     this.historyManager.saveState(this.elements);
     this.updateHistoryButtons();
+    if (this.livePreviewOpen) this.scheduleLivePreviewRender(350);
   }
 
-  handleUndo() {
+  handleUndo(): void {
     const previous = this.historyManager.undo();
     if (previous !== null) {
       this.elements = previous;
@@ -267,10 +316,11 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.renderCanvas();
       this.renderRightSidebar();
       this.updateHistoryButtons();
+      if (this.livePreviewOpen) this.scheduleLivePreviewRender(350);
     }
   }
 
-  handleRedo() {
+  handleRedo(): void {
     const next = this.historyManager.redo();
     if (next !== null) {
       this.elements = next;
@@ -278,23 +328,24 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.renderCanvas();
       this.renderRightSidebar();
       this.updateHistoryButtons();
+      if (this.livePreviewOpen) this.scheduleLivePreviewRender(350);
     }
   }
 
-  updateHistoryButtons() {
-    const undoBtn = this.contentEl.querySelector(
+  updateHistoryButtons(): void {
+    const undoBtn = this.contentEl.querySelector<HTMLButtonElement>(
       '.tikz-canvas-controls button[title^="Undo"]'
-    ) as HTMLButtonElement;
-    const redoBtn = this.contentEl.querySelector(
+    );
+    const redoBtn = this.contentEl.querySelector<HTMLButtonElement>(
       '.tikz-canvas-controls button[title^="Redo"]'
-    ) as HTMLButtonElement;
+    );
     if (undoBtn) undoBtn.disabled = !this.historyManager.canUndo();
     if (redoBtn) redoBtn.disabled = !this.historyManager.canRedo();
   }
 
-  handleSelectVertices(vertices: SelectedVertex[]) {
+  handleSelectVertices(vertices: SelectedVertex[]): void {
     this.selectedVertices = vertices;
-    if (vertices.length > 0) {
+    if (vertices.length > 0 && this.activeTool !== 'select') {
       this.activeTool = 'select';
       this.activeTemplate = null;
       this.leftSidebar.updateToolbarClasses();
@@ -305,10 +356,7 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
 
   handleAddElement(elem: Omit<EditorElement, 'id'>): EditorElement {
     const newId = this.createId();
-    const newElem: EditorElement = {
-      ...elem,
-      id: newId
-    };
+    const newElem: EditorElement = { ...elem, id: newId };
     this.elements = [...this.elements, newElem];
     this.selectedVertices =
       newElem.type === 'wire'
@@ -316,9 +364,11 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
             { elementId: newId, vertex: 'start' },
             { elementId: newId, vertex: 'end' }
           ]
-        : [{ elementId: newId, vertex: 'center' }];
+        : newElem.type === 'polyline' && newElem.points
+          ? newElem.points.map((_, idx) => ({ elementId: newId, vertex: idx }))
+          : [{ elementId: newId, vertex: 'center' }];
 
-    if (this.activeTool === 'text') {
+    if (this.activeTool === 'text' || this.activeTool === 'polyline') {
       this.activeTool = 'select';
       this.activeTemplate = null;
       this.leftSidebar.updateToolbarClasses();
@@ -337,44 +387,30 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     x2?: number,
     y2?: number,
     saveHistory = true
-  ) {
-    this.elements = this.elements.map(el => {
-      if (el.id === id) {
-        return { ...el, x, y, x2, y2 };
-      }
-      return el;
-    });
-    if (saveHistory) {
-      this.saveHistoryState();
-    }
+  ): void {
+    this.elements = this.elements.map(el => (el.id === id ? { ...el, x, y, x2, y2 } : el));
+    if (saveHistory) this.saveHistoryState();
     this.renderCanvas();
   }
 
-  handleUpdateElement(updated: EditorElement, saveHistory = true) {
+  handleUpdateElement(updated: EditorElement, saveHistory = true): void {
     this.elements = this.elements.map(el => (el.id === updated.id ? updated : el));
-    if (saveHistory) {
-      this.saveHistoryState();
-    }
+    if (saveHistory) this.saveHistoryState();
     this.renderCanvas();
   }
 
-  handleUpdateElements(updatedElements: EditorElement[], saveHistory = true) {
+  handleUpdateElements(updatedElements: EditorElement[], saveHistory = true): void {
     const updateMap = new Map(updatedElements.map(el => [el.id, el]));
-    this.elements = this.elements.map(el => {
-      const updated = updateMap.get(el.id);
-      return updated ? updated : el;
-    });
-    if (saveHistory) {
-      this.saveHistoryState();
-    }
+    this.elements = this.elements.map(el => updateMap.get(el.id) ?? el);
+    if (saveHistory) this.saveHistoryState();
     this.renderCanvas();
   }
 
-  handleDeleteElement(id: string) {
+  handleDeleteElement(id: string): void {
     this.handleDeleteElements([id]);
   }
 
-  handleDeleteElements(ids: string[]) {
+  handleDeleteElements(ids: string[]): void {
     if (ids.length === 0) return;
     this.elements = this.elements.filter(el => !ids.includes(el.id));
     this.selectedVertices = this.selectedVertices.filter(v => !ids.includes(v.elementId));
@@ -383,7 +419,8 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     this.renderRightSidebar();
   }
 
-  handleSelectTool(tool: 'select' | 'wire' | 'text' | 'erase') {
+  handleSelectTool(tool: EditorTool): void {
+    this.canvasGrid?.cancelActiveDrafts();
     if (tool === 'erase' && this.selectedVertices.length > 0) {
       const uniqueIds = Array.from(new Set(this.selectedVertices.map(v => v.elementId)));
       this.handleDeleteElements(uniqueIds);
@@ -397,10 +434,69 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     this.renderRightSidebar();
   }
 
-  duplicateElements(elementsToDuplicate: EditorElement[]) {
-    if (elementsToDuplicate.length === 0) return;
+  private getSelectedIdSet(): Set<string> {
+    return new Set(this.selectedVertices.map(v => v.elementId));
+  }
 
-    const offset = this.PX_PER_UNIT / 2; // Offset by half grid (40px)
+  // CAD Manipulation delegates
+  alignSelected(mode: 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom'): void {
+    const ids = this.getSelectedIdSet();
+    if (ids.size < 2) return;
+    this.elements = alignElements(this.elements, ids, mode, this.PX_PER_UNIT);
+    this.saveHistoryState();
+    this.renderCanvas();
+  }
+
+  distributeSelected(axis: 'horizontal' | 'vertical'): void {
+    const ids = this.getSelectedIdSet();
+    if (ids.size < 3) return;
+    this.elements = distributeElements(this.elements, ids, axis, this.PX_PER_UNIT);
+    this.saveHistoryState();
+    this.renderCanvas();
+  }
+
+  flipSelected(axis: 'horizontal' | 'vertical'): void {
+    const ids = this.getSelectedIdSet();
+    if (ids.size === 0) return;
+    this.elements = flipElements(this.elements, ids, axis, this.PX_PER_UNIT);
+    this.saveHistoryState();
+    this.renderCanvas();
+    this.renderRightSidebar();
+  }
+
+  rotateSelected90(dir: 'cw' | 'ccw'): void {
+    const ids = this.getSelectedIdSet();
+    if (ids.size === 0) return;
+    this.elements = rotateSelection90(this.elements, ids, dir, this.PX_PER_UNIT);
+    this.saveHistoryState();
+    this.renderCanvas();
+    this.renderRightSidebar();
+  }
+
+  reorderSelected(action: 'front' | 'back' | 'forward' | 'backward'): void {
+    const ids = this.getSelectedIdSet();
+    if (ids.size === 0) return;
+    this.elements = reorderElements(this.elements, ids, action);
+    this.saveHistoryState();
+    this.renderCanvas();
+  }
+
+  repeatSelected(count: number, dxUnits: number, dyUnits: number): void {
+    const ids = this.getSelectedIdSet();
+    const sel = this.elements.filter(el => ids.has(el.id));
+    if (sel.length === 0) return;
+    const copies = repeatElementsArray(sel, count, dxUnits, dyUnits, this.PX_PER_UNIT, () =>
+      this.createId()
+    );
+    this.elements = [...this.elements, ...copies];
+    this.saveHistoryState();
+    this.renderCanvas();
+    showNotice(`Added ${copies.length} repeated element(s).`);
+  }
+
+  duplicateElements(elementsToDuplicate: EditorElement[], offsetMultiplier = 1): void {
+    if (elementsToDuplicate.length === 0) return;
+    const offset = (this.PX_PER_UNIT / 2) * offsetMultiplier;
     const copies = elementsToDuplicate.map(el => {
       const copy = JSON.parse(JSON.stringify(el)) as EditorElement;
       copy.id = this.createId();
@@ -408,41 +504,39 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       copy.y += offset;
       if (copy.x2 !== undefined) copy.x2 += offset;
       if (copy.y2 !== undefined) copy.y2 += offset;
+      if (copy.points) copy.points = copy.points.map(p => ({ x: p.x + offset, y: p.y + offset }));
       return copy;
     });
 
     this.elements = [...this.elements, ...copies];
-
-    // Select the newly duplicated elements
     const newSelection: SelectedVertex[] = [];
     copies.forEach(copy => {
       if (copy.type === 'wire') {
         newSelection.push({ elementId: copy.id, vertex: 'start' });
         newSelection.push({ elementId: copy.id, vertex: 'end' });
+      } else if (copy.type === 'polyline' && copy.points) {
+        copy.points.forEach((_, idx) => newSelection.push({ elementId: copy.id, vertex: idx }));
       } else {
         newSelection.push({ elementId: copy.id, vertex: 'center' });
       }
     });
-
     this.selectedVertices = newSelection;
     this.activeTool = 'select';
     this.activeTemplate = null;
-
     this.saveHistoryState();
     this.renderCanvas();
     this.renderRightSidebar();
   }
 
-  handleSelectTemplate(template: ComponentTemplate) {
+  handleSelectTemplate(template: ComponentTemplate): void {
+    this.canvasGrid?.cancelActiveDrafts();
     this.activeTemplate = template;
     this.selectedVertices = [];
-    if (template.type === 'text') {
-      this.activeTool = 'text';
-    } else if (template.type === 'wire') {
-      this.activeTool = 'wire';
-    } else {
-      this.activeTool = 'select';
-    }
+    if (template.type === 'text') this.activeTool = 'text';
+    else if (template.name === 'Curved wire' || template.name === 'Curved arrow') {
+      this.activeTool = 'curve';
+    } else if (template.type === 'wire') this.activeTool = 'wire';
+    else this.activeTool = 'select';
     this.leftSidebar.updateToolbarClasses();
     this.renderLeftSidebar();
     this.renderCanvas();
@@ -458,21 +552,90 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     );
   }
 
-  handleCopyCode() {
+  handleCopyCode(): void {
     void navigator.clipboard.writeText(this.generateTikzSource());
     showNotice('TikZ code copied to clipboard.');
   }
 
-  handleInsertCode() {
+  handleInsertCode(): void {
     if (this.onSaveCallback) {
-      // Never silently discard manual Code tab edits even if user switched back to Edit tab.
       const code = this.codeDirty ? this.editableCode : this.generateTikzSource();
       this.onSaveCallback(code);
     }
     this.close();
   }
 
-  async handleInstallPackage(pkgName: string) {
+  private async handleExportSvg(): Promise<void> {
+    if (!this.plugin.tikzRenderer) {
+      showNotice('TikZ renderer is not ready yet.');
+      return;
+    }
+    try {
+      const source = this.codeDirty ? this.editableCode : this.generateTikzSource();
+      const svg = await this.plugin.tikzRenderer.render(source);
+      if (!svg.getAttribute('xmlns')) svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      const serializer = new XMLSerializer();
+      const data = serializer.serializeToString(svg);
+      const blob = new Blob([data], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = activeDocument.createElement('a');
+      link.href = url;
+      link.download = 'tikz_diagram.svg';
+      activeDocument.body.appendChild(link);
+      link.click();
+      activeDocument.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showNotice('TikZ diagram exported as SVG.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showNotice(`Export failed: ${msg}`);
+    }
+  }
+
+  private updateLivePreviewVisibility(): void {
+    if (!this.livePreviewCardEl) return;
+    if (this.livePreviewOpen) {
+      this.livePreviewCardEl.removeClass('texcore-hidden-block');
+    } else {
+      this.livePreviewCardEl.addClass('texcore-hidden-block');
+    }
+  }
+
+  private scheduleLivePreviewRender(delayMs = 350): void {
+    if (this.livePreviewTimer !== null) {
+      window.clearTimeout(this.livePreviewTimer);
+      this.livePreviewTimer = null;
+    }
+    if (!this.livePreviewOpen || !this.livePreviewBodyEl) return;
+    this.livePreviewTimer = window.setTimeout(() => {
+      this.livePreviewTimer = null;
+      const body = this.livePreviewBodyEl;
+      if (!body || !this.livePreviewOpen) return;
+      const source = this.codeDirty ? this.editableCode : this.generateTikzSource();
+      if (!this.plugin.tikzRenderer) {
+        body.empty();
+        body.createDiv({ cls: 'tikzjax-error', text: 'TikZJax renderer is disabled.' });
+        return;
+      }
+      body.empty();
+      body.createDiv({ text: 'Rendering...' });
+      void this.plugin.tikzRenderer
+        .render(source)
+        .then(svg => {
+          if (!this.livePreviewBodyEl) return;
+          this.livePreviewBodyEl.empty();
+          this.livePreviewBodyEl.appendChild(svg);
+        })
+        .catch((err: unknown) => {
+          if (!this.livePreviewBodyEl) return;
+          this.livePreviewBodyEl.empty();
+          const msg = err instanceof Error ? err.message : String(err);
+          this.livePreviewBodyEl.createDiv({ cls: 'tikzjax-error', text: msg });
+        });
+    }, delayMs);
+  }
+
+  async handleInstallPackage(pkgName: string): Promise<void> {
     this.installingPackage = pkgName;
     this.renderLeftSidebar();
     try {
@@ -495,7 +658,7 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     }
   }
 
-  async handleUninstallPackage(pkgName: string) {
+  async handleUninstallPackage(pkgName: string): Promise<void> {
     try {
       const success = await AssetsManager.uninstallPackage(pkgName);
       if (success) {
@@ -513,43 +676,24 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     }
   }
 
-  // Toggles & tab switchers
-  toggleSnapToGrid() {
-    if (this.snapToGrid) {
-      this.setSnappingMode('none');
-    } else {
-      this.setSnappingMode(this.halfGrid ? 'half' : 'grid');
-    }
+  // Snapping toggles & tab switchers
+  toggleSnapToGrid(): void {
+    this.setSnappingMode(this.snappingMode === 'none' ? 'half' : 'none');
   }
-
-  toggleHalfGrid() {
-    if (this.halfGrid) {
-      this.setSnappingMode('grid');
-    } else {
-      this.setSnappingMode('half');
-    }
+  toggleHalfGrid(): void {
+    this.setSnappingMode(this.snappingMode === 'half' ? 'grid' : 'half');
   }
-
-  setSnappingMode(mode: 'grid' | 'half' | 'none') {
-    if (mode === 'grid') {
-      this.snapToGrid = true;
-      this.halfGrid = false;
-    } else if (mode === 'half') {
-      this.snapToGrid = true;
-      this.halfGrid = true;
-    } else {
-      this.snapToGrid = false;
-    }
+  setSnappingMode(mode: SnappingMode): void {
+    this.snappingMode = mode;
     this.renderLeftSidebar();
     this.renderCanvas();
   }
-
-  togglePackageManager() {
+  togglePackageManager(): void {
     this.showPackageManager = !this.showPackageManager;
     this.renderLeftSidebar();
   }
 
-  switchTab(tab: 'edit' | 'code') {
+  switchTab(tab: 'edit' | 'code'): void {
     if (this.activeTab === 'code' && tab === 'edit' && this.codeDirty) {
       try {
         const parsed = this.codec.parse(this.editableCode);
@@ -578,18 +722,17 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   }
 
   // Rendering delegates
-  renderLeftSidebar() {
+  renderLeftSidebar(): void {
     this.leftSidebar.render();
   }
-  renderCanvas() {
+  renderCanvas(): void {
     this.canvasGrid.render();
   }
-  renderRightSidebar() {
+  renderRightSidebar(): void {
     this.rightSidebar.render();
   }
 
   private handleKeyDown = (e: KeyboardEvent) => {
-    // Check if typing in input/textarea
     const activeEl = activeDocument.activeElement;
     if (
       activeEl &&
@@ -600,9 +743,19 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       return;
     }
 
+    if (e.key === 'Enter' && this.canvasGrid?.hasActivePolyline()) {
+      e.preventDefault();
+      this.canvasGrid.commitActivePolyline(false);
+      return;
+    }
+
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      if (this.canvasGrid?.hasActivePolyline()) {
+        this.canvasGrid.cancelActiveDrafts();
+        return;
+      }
       if (this.activeTemplate || this.activeTool !== 'select') {
         this.activeTemplate = null;
         this.activeTool = 'select';
@@ -646,19 +799,16 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.handleInsertCode();
       return;
     }
-
     if (mod && (keyLower === 'y' || (keyLower === 'z' && e.shiftKey))) {
       e.preventDefault();
       this.handleRedo();
       return;
     }
-
     if (mod && keyLower === 'z') {
       e.preventDefault();
       this.handleUndo();
       return;
     }
-
     if (mod && (e.key === '=' || e.key === '+')) {
       e.preventDefault();
       this.setZoom(Math.min(this.zoom + 0.1, 3.0));
@@ -666,7 +816,6 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       if (zoomLabel) zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
       return;
     }
-
     if (mod && e.key === '-') {
       e.preventDefault();
       this.setZoom(Math.max(this.zoom - 0.1, 0.3));
@@ -674,13 +823,11 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       if (zoomLabel) zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
       return;
     }
-
     if (mod && e.key === '0') {
       e.preventDefault();
       this.resetView();
       return;
     }
-
     if (mod && keyLower === 'a') {
       e.preventDefault();
       const allVertices: SelectedVertex[] = [];
@@ -688,6 +835,8 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
         if (elem.type === 'wire' && elem.x2 !== undefined && elem.y2 !== undefined) {
           allVertices.push({ elementId: elem.id, vertex: 'start' });
           allVertices.push({ elementId: elem.id, vertex: 'end' });
+        } else if (elem.type === 'polyline' && elem.points) {
+          elem.points.forEach((_, idx) => allVertices.push({ elementId: elem.id, vertex: idx }));
         } else {
           allVertices.push({ elementId: elem.id, vertex: 'center' });
         }
@@ -699,11 +848,7 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       if (this.selectedVertices.length > 0) {
         e.preventDefault();
-        const step = e.shiftKey
-          ? this.PX_PER_UNIT
-          : this.isHalfGrid()
-            ? this.PX_PER_UNIT / 2
-            : this.PX_PER_UNIT / 4;
+        const step = e.shiftKey ? this.PX_PER_UNIT : this.getSnapStepPx();
         let dx = 0;
         let dy = 0;
         if (e.key === 'ArrowLeft') dx = -step;
@@ -715,26 +860,26 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
         const updated = this.elements.map(elem => {
           const el = { ...elem };
           if (el.type === 'wire' && el.x2 !== undefined && el.y2 !== undefined) {
-            const hasStart = selVertices.some(v => v.elementId === el.id && v.vertex === 'start');
-            const hasEnd = selVertices.some(v => v.elementId === el.id && v.vertex === 'end');
-            if (hasStart) {
+            if (selVertices.some(v => v.elementId === el.id && v.vertex === 'start')) {
               el.x += dx;
               el.y += dy;
             }
-            if (hasEnd) {
+            if (selVertices.some(v => v.elementId === el.id && v.vertex === 'end')) {
               el.x2 += dx;
               el.y2 += dy;
             }
-          } else {
-            const hasCenter = selVertices.some(v => v.elementId === el.id && v.vertex === 'center');
-            if (hasCenter) {
+          } else if (el.type === 'polyline' && el.points) {
+            if (selVertices.some(v => v.elementId === el.id)) {
+              el.points = el.points.map(p => ({ x: p.x + dx, y: p.y + dy }));
               el.x += dx;
               el.y += dy;
             }
+          } else if (selVertices.some(v => v.elementId === el.id && v.vertex === 'center')) {
+            el.x += dx;
+            el.y += dy;
           }
           return el;
         });
-
         this.setElements(updated);
         this.codeDirty = false;
         this.renderCanvas();
@@ -743,70 +888,81 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       return;
     }
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+    if (mod && keyLower === 'c') {
       e.preventDefault();
       const uniqueIds = Array.from(new Set(this.selectedVertices.map(v => v.elementId)));
       const selectedElements = this.elements.filter(el => uniqueIds.includes(el.id));
       if (selectedElements.length > 0) {
         this.copiedElements = JSON.parse(JSON.stringify(selectedElements)) as EditorElement[];
-        showNotice(`Copied ${selectedElements.length} component(s)`);
+        this.pasteCount = 0;
+        showNotice(`Copied ${selectedElements.length} component(s).`);
       }
       return;
     }
-
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+    if (mod && keyLower === 'v') {
       e.preventDefault();
-      if (this.copiedElements && this.copiedElements.length > 0) {
-        this.duplicateElements(this.copiedElements);
-        const offset = this.PX_PER_UNIT / 2;
-        this.copiedElements.forEach(el => {
-          el.x += offset;
-          el.y += offset;
-          if (el.x2 !== undefined) el.x2 += offset;
-          if (el.y2 !== undefined) el.y2 += offset;
-        });
-        showNotice(`Pasted ${this.copiedElements.length} component(s)`);
+      if (this.copiedElements.length > 0) {
+        this.pasteCount += 1;
+        this.duplicateElements(this.copiedElements, this.pasteCount);
+        showNotice(`Pasted ${this.copiedElements.length} component(s).`);
       }
       return;
     }
-
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+    if (mod && keyLower === 'd') {
       e.preventDefault();
       const uniqueIds = Array.from(new Set(this.selectedVertices.map(v => v.elementId)));
       const selectedElements = this.elements.filter(el => uniqueIds.includes(el.id));
       if (selectedElements.length > 0) {
         this.duplicateElements(selectedElements);
-        showNotice(`Duplicated ${selectedElements.length} component(s)`);
+        showNotice(`Duplicated ${selectedElements.length} component(s).`);
       }
       return;
     }
 
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      return;
-    }
+    if (mod || e.altKey) return;
 
-    const key = e.key.toLowerCase();
-    if (key === 'v' || key === 's') {
+    if (keyLower === 'v' || keyLower === 's') {
       e.preventDefault();
       this.handleSelectTool('select');
-    } else if (key === 'w') {
+    } else if (keyLower === 'w') {
       e.preventDefault();
       this.handleSelectTool('wire');
-    } else if (key === 't') {
+    } else if (keyLower === 'p') {
+      e.preventDefault();
+      this.handleSelectTool('polyline');
+    } else if (keyLower === 'c') {
+      e.preventDefault();
+      this.handleSelectTool('curve');
+    } else if (keyLower === 'r') {
+      e.preventDefault();
+      this.handleSelectTool('rect');
+    } else if (keyLower === 'o') {
+      e.preventDefault();
+      this.handleSelectTool('circle');
+    } else if (keyLower === 't') {
       e.preventDefault();
       this.handleSelectTool('text');
-    } else if (key === 'e') {
+    } else if (keyLower === 'e') {
       e.preventDefault();
       this.handleSelectTool('erase');
-    } else if (key === 'g') {
+    } else if (keyLower === 'g') {
       e.preventDefault();
       this.setSnappingMode('grid');
-    } else if (key === 'h') {
+    } else if (keyLower === 'h') {
       e.preventDefault();
       this.setSnappingMode('half');
-    } else if (key === 'u') {
+    } else if (keyLower === 'q') {
+      e.preventDefault();
+      this.setSnappingMode('quarter');
+    } else if (keyLower === 'u') {
       e.preventDefault();
       this.setSnappingMode('none');
+    } else if (e.key === '[') {
+      e.preventDefault();
+      this.reorderSelected('backward');
+    } else if (e.key === ']') {
+      e.preventDefault();
+      this.reorderSelected('forward');
     }
   };
 
@@ -827,31 +983,22 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     }
   };
 
-  // Modal Lifecycles
-  onOpen() {
+  onOpen(): void {
     this.plugin.isTikzEditorOpen = true;
 
     const removeOverlays = (doc: Document) => {
       doc.querySelectorAll('.tikz-live-preview-overlay').forEach(el => el.remove());
     };
-    const modalDoc = this.modalEl.ownerDocument;
-    removeOverlays(modalDoc);
+    removeOverlays(this.modalEl.ownerDocument);
     if (this.app.workspace.containerEl?.ownerDocument) {
       removeOverlays(this.app.workspace.containerEl.ownerDocument);
     }
 
     const { contentEl, containerEl } = this;
     contentEl.empty();
-
-    // Set custom CSS classes and sizes
     this.modalEl.addClass('tikz-editor-modal');
+    setCssProps(containerEl, { '--dialog-width': '95vw', '--dialog-height': '90vh' });
 
-    setCssProps(containerEl, {
-      '--dialog-width': '95vw',
-      '--dialog-height': '90vh'
-    });
-
-    // Title of the modal
     this.titleEl.setText('TikZ graphical editor');
     this.titleEl.addClass('texcore-tikz-modal-title');
 
@@ -860,22 +1007,15 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
         cls: 'tikz-header-save-btn',
         text: 'Update block'
       });
-      headerBtn.onclick = () => {
-        this.handleInsertCode();
-      };
+      headerBtn.onclick = () => this.handleInsertCode();
     }
 
-    // Build overall UI layout elements
     this.uiEl = contentEl.createDiv({ cls: 'tikz-editor-ui' });
     this.leftSidebarEl = this.uiEl.createDiv({ cls: 'left-sidebar' });
-
-    // Canvas area wrapper that stays fixed (so floating controls do not scroll)
     const canvasAreaEl = this.uiEl.createDiv({ cls: 'canvas-area' });
     this.canvasContainerEl = canvasAreaEl.createDiv({ cls: 'canvas-grid-container' });
-
     this.rightSidebarEl = this.uiEl.createDiv({ cls: 'right-sidebar' });
 
-    // Initialize package manager listings
     const installed = this.plugin.settings.installedTikzPackages || [];
     for (const pkg of AssetsManager.getRegistry()) {
       pkg.installed = installed.includes(pkg.name);
@@ -886,7 +1026,6 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     this.boundDoc.addEventListener('keydown', this.handleKeyDown);
     this.boundDoc.addEventListener('keyup', this.handleKeyUp);
 
-    // Add manual close button click handler
     const closeBtn = this.modalEl.querySelector<HTMLElement>('.modal-close-button');
     if (closeBtn) {
       closeBtn.addEventListener('click', e => {
@@ -896,7 +1035,6 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       });
     }
 
-    // Parse initial source code if present
     this.elements = [];
     this.preambleLines = [];
     this.passthroughStatements = [];
@@ -908,28 +1046,34 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.passthroughStatements = parsedResult.passthroughStatements ?? [];
     }
 
-    // Initial history state
+    // Auto-open live TikZJax preview when custom passthrough statements exist
+    this.livePreviewOpen = this.passthroughStatements.length > 0;
+
     this.historyManager.clear();
     this.saveHistoryState();
 
-    // Construct Subcomponents
     this.leftSidebar = new LeftSidebar(this, this.leftSidebarEl);
     this.rightSidebar = new RightSidebar(this, this.rightSidebarEl);
 
-    // Build canvas DOM layout inside modal
     this.buildCanvasDOM();
-
-    // Render components
     this.renderLeftSidebar();
     this.renderCanvas();
     this.renderRightSidebar();
+    if (this.livePreviewOpen) {
+      this.scheduleLivePreviewRender(100);
+    }
   }
 
-  onClose() {
+  onClose(): void {
+    this.cleanupActivePan?.();
+    this.canvasGrid?.dispose();
+    if (this.livePreviewTimer !== null) {
+      window.clearTimeout(this.livePreviewTimer);
+      this.livePreviewTimer = null;
+    }
     const { contentEl } = this;
     contentEl.empty();
     this.plugin.isTikzEditorOpen = false;
-
     if (this.boundDoc) {
       this.boundDoc.removeEventListener('keydown', this.handleKeyDown);
       this.boundDoc.removeEventListener('keyup', this.handleKeyUp);
@@ -937,15 +1081,13 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     }
   }
 
-  // DOM Builders
-  private buildCanvasDOM() {
+  private buildCanvasDOM(): void {
     this.canvasContainerEl.empty();
-
-    // Get the parent canvas-area element to float controls
     const canvasAreaEl = this.canvasContainerEl.parentElement || this.canvasContainerEl;
-    canvasAreaEl.querySelectorAll('.tikz-canvas-controls').forEach(el => el.remove());
+    canvasAreaEl
+      .querySelectorAll('.tikz-canvas-controls, .tikz-modal-live-preview')
+      .forEach(el => el.remove());
 
-    // Floating controls
     const controls = canvasAreaEl.createDiv({ cls: 'tikz-canvas-controls' });
 
     const zoomOutBtn = controls.createEl('button', { title: 'Zoom out (Ctrl + -)' });
@@ -955,12 +1097,10 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.zoom = Math.max(this.zoom - 0.1, 0.3);
       const w = this.canvasContainerEl.clientWidth || 800;
       const h = this.canvasContainerEl.clientHeight || 600;
-      const centerX = w / 2;
-      const centerY = h / 2;
-      const canvasX = (centerX - this.panX) / oldZoom;
-      const canvasY = (centerY - this.panY) / oldZoom;
-      this.panX = centerX - canvasX * this.zoom;
-      this.panY = centerY - canvasY * this.zoom;
+      const canvasX = (w / 2 - this.panX) / oldZoom;
+      const canvasY = (h / 2 - this.panY) / oldZoom;
+      this.panX = w / 2 - canvasX * this.zoom;
+      this.panY = h / 2 - canvasY * this.zoom;
       zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
       this.updateWorkspaceTransform();
     };
@@ -974,17 +1114,15 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.zoom = Math.min(this.zoom + 0.1, 3.0);
       const w = this.canvasContainerEl.clientWidth || 800;
       const h = this.canvasContainerEl.clientHeight || 600;
-      const centerX = w / 2;
-      const centerY = h / 2;
-      const canvasX = (centerX - this.panX) / oldZoom;
-      const canvasY = (centerY - this.panY) / oldZoom;
-      this.panX = centerX - canvasX * this.zoom;
-      this.panY = centerY - canvasY * this.zoom;
+      const canvasX = (w / 2 - this.panX) / oldZoom;
+      const canvasY = (h / 2 - this.panY) / oldZoom;
+      this.panX = w / 2 - canvasX * this.zoom;
+      this.panY = h / 2 - canvasY * this.zoom;
       zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
       this.updateWorkspaceTransform();
     };
 
-    const resetBtn = controls.createEl('button', { title: 'Center view (Ctrl + 0)' });
+    const resetBtn = controls.createEl('button', { title: 'Fit view (Ctrl + 0)' });
     setIcon(resetBtn, 'crosshair');
     resetBtn.onclick = () => this.resetView();
 
@@ -1000,28 +1138,48 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     setIcon(redoBtn, 'redo-2');
     redoBtn.onclick = () => this.handleRedo();
 
+    controls.createDiv({ cls: 'divider' });
+
+    const previewToggleBtn = controls.createEl('button', {
+      cls: this.livePreviewOpen ? 'active' : '',
+      title: 'Live TikZ preview'
+    });
+    setIcon(previewToggleBtn, 'eye');
+    previewToggleBtn.onclick = () => this.toggleLivePreview();
+
+    const exportBtn = controls.createEl('button', { title: 'Export SVG' });
+    setIcon(exportBtn, 'download');
+    exportBtn.onclick = () => void this.handleExportSvg();
+
+    // Floating live TikZJax preview card (bottom-right of canvas)
+    this.livePreviewCardEl = canvasAreaEl.createDiv({
+      cls: `tikz-modal-live-preview${this.livePreviewOpen ? '' : ' texcore-hidden-block'}`
+    });
+    const lpHeader = this.livePreviewCardEl.createDiv({ cls: 'tikz-modal-live-preview-header' });
+    lpHeader.createSpan({ text: 'Live TikZ preview' });
+    const lpClose = lpHeader.createEl('button', { cls: 'close-btn', text: '×' });
+    lpClose.onclick = () => this.toggleLivePreview();
+    this.livePreviewBodyEl = this.livePreviewCardEl.createDiv({
+      cls: 'tikz-modal-live-preview-body block-language-tikz'
+    });
+
     // Workspace
     this.canvasWorkspaceEl = this.canvasContainerEl.createDiv({ cls: 'canvas-workspace' });
     this.canvasWorkspaceEl.addClass('texcore-tikz-workspace-origin');
-
-    // Grid lines
     this.canvasWorkspaceEl.createDiv({ cls: 'grid-background' });
 
-    // SVG elements
-    const svgNS = 'http://www.w3.org/2000/svg';
-    const axisOverlay = activeDocument.createElementNS(svgNS, 'svg');
+    const axisOverlay = activeDocument.createElementNS(SVG_NS, 'svg');
     axisOverlay.setAttribute('class', 'axis-overlay');
     axisOverlay.setAttribute('width', this.CANVAS_WIDTH.toString());
     axisOverlay.setAttribute('height', this.CANVAS_HEIGHT.toString());
     this.canvasWorkspaceEl.appendChild(axisOverlay);
 
-    this.wiresOverlayEl = activeDocument.createElementNS(svgNS, 'svg');
+    this.wiresOverlayEl = activeDocument.createElementNS(SVG_NS, 'svg');
     this.wiresOverlayEl.setAttribute('class', 'wires-overlay');
     this.wiresOverlayEl.setAttribute('width', this.CANVAS_WIDTH.toString());
     this.wiresOverlayEl.setAttribute('height', this.CANVAS_HEIGHT.toString());
     this.canvasWorkspaceEl.appendChild(this.wiresOverlayEl);
 
-    // Instantiate CanvasGrid coordinator
     this.canvasGrid = new CanvasGrid(
       this,
       this.canvasContainerEl,
@@ -1029,7 +1187,7 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.wiresOverlayEl
     );
 
-    // Panning handler via Spacebar + Left Click or Middle Click
+    // Spacebar / Middle-click panning
     this.canvasContainerEl.addEventListener(
       'mousedown',
       e => {
@@ -1042,35 +1200,30 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
           this.panStartMouse = { x: e.clientX, y: e.clientY };
           this.panStartPan = { x: this.panX, y: this.panY };
 
+          this.cleanupActivePan?.();
           const onMouseMove = (moveEvent: MouseEvent) => {
             if (!this.isPanning) return;
-            const dx = moveEvent.clientX - this.panStartMouse.x;
-            const dy = moveEvent.clientY - this.panStartMouse.y;
-            this.panX = this.panStartPan.x + dx;
-            this.panY = this.panStartPan.y + dy;
+            this.panX = this.panStartPan.x + (moveEvent.clientX - this.panStartMouse.x);
+            this.panY = this.panStartPan.y + (moveEvent.clientY - this.panStartMouse.y);
             this.updateWorkspaceTransform();
           };
-
-          const onMouseUp = () => {
+          const cleanup = () => {
             this.isPanning = false;
             this.canvasContainerEl.removeClass('is-grabbing');
-            if (this.isSpacePressed) {
-              this.canvasContainerEl.addClass('is-grab');
-            } else {
-              this.canvasContainerEl.removeClass('is-grab');
-            }
+            if (this.isSpacePressed) this.canvasContainerEl.addClass('is-grab');
             activeDocument.removeEventListener('mousemove', onMouseMove);
-            activeDocument.removeEventListener('mouseup', onMouseUp);
+            activeDocument.removeEventListener('mouseup', cleanup);
+            this.cleanupActivePan = null;
           };
-
+          this.cleanupActivePan = cleanup;
           activeDocument.addEventListener('mousemove', onMouseMove);
-          activeDocument.addEventListener('mouseup', onMouseUp);
+          activeDocument.addEventListener('mouseup', cleanup);
         }
       },
       true
     );
 
-    // Mouse wheel / Trackpad pan & zoom listener
+    // Wheel pan / Ctrl+Wheel zoom
     this.canvasContainerEl.addEventListener(
       'wheel',
       e => {
@@ -1084,31 +1237,21 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
           return;
         }
         e.preventDefault();
-
         if (e.ctrlKey || e.metaKey) {
           const oldZoom = this.zoom;
-          const zoomFactor = 0.05;
           const newZoom =
-            e.deltaY < 0
-              ? Math.min(this.zoom + zoomFactor, 3.0)
-              : Math.max(this.zoom - zoomFactor, 0.3);
-
+            e.deltaY < 0 ? Math.min(this.zoom + 0.05, 3.0) : Math.max(this.zoom - 0.05, 0.3);
           if (newZoom !== oldZoom) {
             const rect = this.canvasContainerEl.getBoundingClientRect();
             const mouseX = e.clientX - rect.left;
             const mouseY = e.clientY - rect.top;
-
             const canvasX = (mouseX - this.panX) / oldZoom;
             const canvasY = (mouseY - this.panY) / oldZoom;
-
             this.zoom = newZoom;
             this.panX = mouseX - canvasX * newZoom;
             this.panY = mouseY - canvasY * newZoom;
-
-            const zoomLabel = this.contentEl.querySelector('.zoom-label');
-            if (zoomLabel) {
-              zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
-            }
+            const label = this.contentEl.querySelector('.zoom-label');
+            if (label) label.textContent = `${Math.round(this.zoom * 100)}%`;
             this.updateWorkspaceTransform();
           }
         } else {
@@ -1120,9 +1263,6 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       { passive: false }
     );
 
-    // Initial view positioning
-    window.setTimeout(() => {
-      this.resetView();
-    }, 0);
+    window.setTimeout(() => this.resetView(), 0);
   }
 }

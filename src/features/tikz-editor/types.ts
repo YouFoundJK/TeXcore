@@ -1,5 +1,27 @@
 import type LatexReferencer from '../../main';
 
+export type EditorTool =
+  'select' | 'wire' | 'polyline' | 'curve' | 'rect' | 'circle' | 'text' | 'erase';
+
+export type SnappingMode = 'grid' | 'half' | 'quarter' | 'none';
+
+export type LineStyleType = 'solid' | 'dashed' | 'dotted' | 'dashdotted' | 'double' | 'crossed';
+
+export type ArrowEndStyle = 'none' | 'end' | 'start' | 'both' | 'measure' | 'bar-end';
+
+export type ArrowHeadType = 'stealth' | 'latex' | 'standard' | 'triangle';
+
+export type LabelPosition =
+  | 'center'
+  | 'above'
+  | 'below'
+  | 'left'
+  | 'right'
+  | 'above left'
+  | 'above right'
+  | 'below left'
+  | 'below right';
+
 export interface EditorElementStyle {
   bold: boolean;
   italic: boolean;
@@ -8,31 +30,52 @@ export interface EditorElementStyle {
   rawColor?: string;
   fontSize: number; // in pt
   thickness?: number; // line width in pt
-  lineStyle?: 'solid' | 'dashed' | 'dotted' | 'crossed';
-  arrowStyle?: boolean;
+  lineStyle?: LineStyleType;
+  arrowStyle?: boolean; // kept synced with arrowEnd
+  arrowEnd?: ArrowEndStyle;
+  arrowHead?: ArrowHeadType;
+  fillColor?: string;
+  rawFillColor?: string;
+  fillOpacity?: number;
+  strokeNone?: boolean; // true for pure \fill without \draw/\filldraw
+  labelPosition?: LabelPosition;
+  labelOffsetPt?: number;
+  labelPosRatio?: number; // 0..1 along wire, default 0.5
+  bendAngle?: number; // degrees for curved wire: + bend left, - bend right
+  orthogonalDir?: 'vh' | 'hv'; // |- vs -|
+  cornerRadiusPt?: number; // rounded corners on rectangles / boxed nodes
+  nodeBoxed?: boolean; // draw border on text nodes
+  flipHatch?: boolean; // hatch side on Wall / Ceiling support
+  gridStep?: number; // step in TikZ units for Grid block
   bracketDirection?: 'right' | 'left';
   bracketAmplitude?: number;
 }
 
 export interface EditorElement {
   id: string;
-  type: string; // 'text' | 'wire' | 'component'
+  type: string; // 'text' | 'wire' | 'polyline' | 'component'
   name: string; // Display name
-  x: number; // grid units or px
+  x: number; // canvas px
   y: number;
   x2?: number; // for wire/line
   y2?: number;
+  points?: { x: number; y: number }[]; // canvas px vertices for type === 'polyline'
+  closed?: boolean; // -- cycle for polyline
+  width?: number; // TikZ units for resizable 2D shapes
+  height?: number; // TikZ units
+  startAngle?: number; // degrees for Arc / Angle
+  endAngle?: number; // degrees for Arc / Angle
   label: string;
   rotation: number; // in degrees
   style: EditorElementStyle;
   svgMarkup: string; // Inline SVG markup for display
   tikzCommand: string; // TikZ / CircuiTikZ source snippet
-  radius?: number; // Radius in pt for node/circle components
+  radius?: number; // Radius in pt for node/circle/arc components
 }
 
 export interface ComponentTemplate {
   name: string;
-  type: string; // 'text' | 'wire' | 'component'
+  type: string; // 'text' | 'wire' | 'polyline' | 'component'
   category: string;
   svgMarkup: string;
   tikzCommand: string; // Template command, e.g. "\draw ({x}, {y}) to[R, l={label}] ({x2}, {y2});"
@@ -47,22 +90,28 @@ export interface TikzPackage {
 
 export interface SelectedVertex {
   elementId: string;
-  vertex: 'center' | 'start' | 'end';
+  vertex: 'center' | 'start' | 'end' | number;
 }
 
 export interface TikzEditorContext {
   // State getters
   getElements(): EditorElement[];
   setElements(elements: EditorElement[]): void;
-  getActiveTool(): 'select' | 'wire' | 'text' | 'erase';
-  getActiveWireStyle(): 'solid' | 'dashed' | 'dotted' | 'crossed';
-  setActiveWireStyle(style: 'solid' | 'dashed' | 'dotted' | 'crossed'): void;
+  getActiveTool(): EditorTool;
+  getActiveWireStyle(): LineStyleType;
+  setActiveWireStyle(style: LineStyleType): void;
   getActiveTemplate(): ComponentTemplate | null;
   getSelectedVertices(): SelectedVertex[];
   setSelectedVertices(vertices: SelectedVertex[]): void;
   isSnapToGrid(): boolean;
   isHalfGrid(): boolean;
+  getSnappingMode(): SnappingMode;
+  getSnapStepPx(): number;
   getPictureOptions(): string;
+  getPassthroughStatements(): string[];
+  setPassthroughStatements(stmts: string[]): void;
+  isLivePreviewOpen(): boolean;
+  toggleLivePreview(): void;
   getZoom(): number;
   setZoom(zoom: number): void;
   getPan(): { x: number; y: number };
@@ -118,13 +167,21 @@ export interface TikzEditorContext {
   handleUpdateElements(updatedElements: EditorElement[], saveHistory?: boolean): void;
   handleDeleteElement(id: string): void;
   handleDeleteElements(ids: string[]): void;
-  handleSelectTool(tool: 'select' | 'wire' | 'text' | 'erase'): void;
+  handleSelectTool(tool: EditorTool): void;
   handleSelectTemplate(template: ComponentTemplate): void;
   generateTikzSource(): string;
   handleCopyCode(): void;
   handleInsertCode(): void;
   handleInstallPackage(pkgName: string): Promise<void>;
   handleUninstallPackage(pkgName: string): Promise<void>;
+
+  // CAD manipulation operations
+  alignSelected(mode: 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom'): void;
+  distributeSelected(axis: 'horizontal' | 'vertical'): void;
+  flipSelected(axis: 'horizontal' | 'vertical'): void;
+  rotateSelected90(dir: 'cw' | 'ccw'): void;
+  reorderSelected(action: 'front' | 'back' | 'forward' | 'backward'): void;
+  repeatSelected(count: number, dxUnits: number, dyUnits: number): void;
 
   // View triggers
   renderLeftSidebar(): void;
@@ -136,5 +193,5 @@ export interface TikzEditorContext {
   toggleHalfGrid(): void;
   togglePackageManager(): void;
   switchTab(tab: 'edit' | 'code'): void;
-  setSnappingMode(mode: 'grid' | 'half' | 'none'): void;
+  setSnappingMode(mode: SnappingMode): void;
 }
