@@ -33,7 +33,6 @@ export interface PluginSettings {
   eqNumberSuffix: string;
   eqNumberInit: number;
   eqNumberStyle: NumberStyle;
-  lineByLine: boolean;
 
   // Referencing
   eqRefPrefix: string;
@@ -154,7 +153,6 @@ export const DEFAULT_SETTINGS: Required<PluginSettings> = {
   eqNumberSuffix: '',
   eqNumberInit: 1,
   eqNumberStyle: 'arabic',
-  lineByLine: true,
 
   // Referencing
   eqRefPrefix: '',

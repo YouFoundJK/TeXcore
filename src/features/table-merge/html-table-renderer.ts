@@ -3,15 +3,19 @@ import {
   MarkdownPostProcessor,
   MarkdownRenderChild,
   MarkdownRenderer,
-  MarkdownView,
   editorInfoField,
   editorLivePreviewField,
   setIcon
 } from 'obsidian';
-import { EditorSelection, Extension, Prec, RangeSetBuilder, StateField } from '@codemirror/state';
+import { Extension, Prec, RangeSetBuilder, StateField } from '@codemirror/state';
 import { Decoration, DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 import type LatexReferencer from '../../main';
-import { setCssProps } from '../../utils/obsidian';
+import {
+  findRowBlockRanges,
+  resolveDomSourcePath,
+  selectionAndRangeOverlap
+} from '../../utils/cm-utils';
+import { isHtmlElement, isHtmlTableElement, setCssProps } from '../../utils/obsidian';
 import { fixMathInTableElement } from '../../utils/math-table-sanitizer';
 import { processInternalLink } from '../../core/linker/reading-view-linker';
 import {
@@ -26,17 +30,23 @@ import {
 const UNRENDERED_MD_OR_MATH_RE =
   /(\$\$[\s\S]+?\$\$|\$[^\n$]+?\$|\[\[[^\]]+\]\]|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|==[^=]+==|`[^`]+`|\*[^*\s][^*]*\*)/;
 
-function selectionAndRangeOverlap(
-  selection: EditorSelection,
-  rangeFrom: number,
-  rangeTo: number
-): boolean {
-  for (const range of selection.ranges) {
-    if (range.from <= rangeTo && range.to >= rangeFrom) {
-      return true;
+const fallbackTableChildren = new Set<MarkdownRenderChild>();
+const pendingTableRenders = new WeakMap<HTMLElement, Promise<void>>();
+
+export async function waitForPendingTableRenders(el: HTMLElement): Promise<void> {
+  const pending = pendingTableRenders.get(el);
+  if (pending) {
+    await pending;
+  }
+}
+
+function pruneDisconnectedTableChildren(): void {
+  for (const child of Array.from(fallbackTableChildren)) {
+    if (!child.containerEl.isConnected) {
+      fallbackTableChildren.delete(child);
+      child.unload();
     }
   }
-  return false;
 }
 
 /**
@@ -58,7 +68,7 @@ export async function renderCellContentIntoElement(
     return;
   }
 
-  const tempDiv = activeDocument.createElement('div');
+  const tempDiv = cellEl.ownerDocument.createElement('div');
   await MarkdownRenderer.render(plugin.app, cleaned, tempDiv, sourcePath, comp);
 
   if (
@@ -74,7 +84,7 @@ export async function renderCellContentIntoElement(
     while (tempDiv.firstChild) {
       const child = tempDiv.firstChild;
       cellEl.appendChild(child);
-      if (child.instanceOf(HTMLElement) && child.tagName.toLowerCase() === 'p') {
+      if (isHtmlElement(child) && child.tagName.toLowerCase() === 'p') {
         setCssProps(child, {
           'margin-top': '0',
           'margin-bottom': '0'
@@ -104,7 +114,7 @@ function extractTextOutsideRenderedNodes(root: HTMLElement): string {
       parts.push(node.textContent ?? '');
       return;
     }
-    if (node.instanceOf(HTMLElement)) {
+    if (isHtmlElement(node)) {
       const tag = node.tagName.toLowerCase();
       if (
         tag === 'code' ||
@@ -124,17 +134,6 @@ function extractTextOutsideRenderedNodes(root: HTMLElement): string {
   return parts.join('');
 }
 
-function resolveFallbackSourcePath(node: HTMLElement, plugin: LatexReferencer): string {
-  const leaves = plugin.app.workspace.getLeavesOfType('markdown');
-  for (const leaf of leaves) {
-    if (leaf.view.containerEl.contains(node)) {
-      const path = (leaf.view as MarkdownView).file?.path;
-      if (path) return path;
-    }
-  }
-  return plugin.app.workspace.getActiveViewOfType(MarkdownView)?.file?.path ?? '';
-}
-
 /**
  * Enhances raw HTML <table> elements in Reading View, PDF Export, Callouts, or Row Layouts
  * so that Markdown formatting, LaTeX math, and equation links inside <th>/<td> render properly.
@@ -146,14 +145,15 @@ export async function enhanceHtmlTablesInContainer(
   parentComp?: Component
 ): Promise<void> {
   const tables: HTMLTableElement[] = [];
-  if (container.instanceOf(HTMLTableElement)) {
+  if (isHtmlTableElement(container)) {
     tables.push(container);
   }
   container.querySelectorAll('table').forEach(t => tables.push(t));
 
   if (tables.length === 0) return;
 
-  const resolvedPath = sourcePath ?? resolveFallbackSourcePath(container, plugin);
+  pruneDisconnectedTableChildren();
+  const resolvedPath = sourcePath ?? resolveDomSourcePath(container, plugin.app);
   const tasks: Promise<void>[] = [];
 
   for (const tableEl of tables) {
@@ -193,7 +193,8 @@ export async function enhanceHtmlTablesInContainer(
       let comp = parentComp;
       if (!comp) {
         const childComp = new MarkdownRenderChild(tableEl);
-        childComp.load();
+        fallbackTableChildren.add(childComp);
+        plugin.addChild(childComp);
         comp = childComp;
       }
 
@@ -204,7 +205,15 @@ export async function enhanceHtmlTablesInContainer(
   }
 
   if (tasks.length > 0) {
-    await Promise.all(tasks);
+    const allDone = Promise.all(tasks).then(() => undefined);
+    pendingTableRenders.set(container, allDone);
+    try {
+      await allDone;
+    } finally {
+      if (pendingTableRenders.get(container) === allDone) {
+        pendingTableRenders.delete(container);
+      }
+    }
   }
 }
 
@@ -227,28 +236,6 @@ export const createHtmlTablePostProcessor = (plugin: LatexReferencer): MarkdownP
     }
   };
 };
-
-function findRowLayoutRanges(lines: string[]): { startLine: number; endLine: number }[] {
-  const ranges: { startLine: number; endLine: number }[] = [];
-  let inRow = false;
-  let startLine = -1;
-
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (!inRow) {
-      if (trimmed.startsWith(';;;row')) {
-        inRow = true;
-        startLine = i;
-      }
-    } else if (trimmed === ';;;') {
-      ranges.push({ startLine, endLine: i });
-      inRow = false;
-      startLine = -1;
-    }
-  }
-
-  return ranges;
-}
 
 class HtmlTableWidget extends WidgetType {
   private components: MarkdownRenderChild[] = [];
@@ -287,7 +274,7 @@ class HtmlTableWidget extends WidgetType {
         tabindex: '0'
       }
     });
-    setIcon(editBtn, 'code-2');
+    setIcon(editBtn, 'code-xml');
 
     const jumpToSource = (evt: Event) => {
       evt.preventDefault();
@@ -369,7 +356,7 @@ class HtmlTableWidget extends WidgetType {
     }
 
     cellEl.empty();
-    const textarea = activeDocument.createElement('textarea');
+    const textarea = cellEl.ownerDocument.createElement('textarea');
     textarea.className = 'texcore-inline-cell-input';
     textarea.value = initialContent;
     textarea.rows = Math.max(1, initialContent.split(/\r?\n|<br\s*\/?>/i).length);
@@ -521,8 +508,7 @@ function getHtmlTableField(plugin: LatexReferencer): StateField<DecorationSet> {
           return Decoration.none;
         }
 
-        const lines = docText.split(/\r?\n/);
-        const rowLayoutRanges = findRowLayoutRanges(lines);
+        const rowLayoutRanges = findRowBlockRanges(docText);
 
         const builder = new RangeSetBuilder<Decoration>();
         for (const table of htmlTables) {
@@ -572,3 +558,12 @@ function getHtmlTableField(plugin: LatexReferencer): StateField<DecorationSet> {
 export const createLivePreviewHtmlTablePlugin = (plugin: LatexReferencer): Extension => {
   return Prec.highest(getHtmlTableField(plugin));
 };
+
+export function resetHtmlTablePluginState(): void {
+  activeTablePlugin = null;
+  htmlTableField = null;
+  for (const child of Array.from(fallbackTableChildren)) {
+    child.unload();
+  }
+  fallbackTableChildren.clear();
+}

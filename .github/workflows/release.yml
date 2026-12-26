@@ -23,7 +23,10 @@ jobs:
       - uses: pnpm/action-setup@v6
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify
+        run: pnpm run compile && pnpm run lint && pnpm test
 
       - name: Build plugin
         run: pnpm run build

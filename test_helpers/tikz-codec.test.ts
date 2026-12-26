@@ -361,5 +361,61 @@ at (2.15,-1.8)
     expect(generated).toContain('\\draw (1.50, 0.50) circle (12pt);');
     expect(generated).toContain('\\fill (2.50, 1.50) circle (12pt);');
   });
-});
 
+  it('preserves escaped percent labels and custom passthrough TikZ statements on round-trip', () => {
+    const tikzCode = `
+\\begin{tikzpicture}
+  \\tikzset{customStyle/.style={thick}}
+  \\draw (0,0) .. controls (1,1) and (2,1) .. (3,0);
+  \\node at (1, 0) {50\\% done};
+\\end{tikzpicture}
+`;
+    const result = codec.parse(tikzCode);
+    const generated = codec.generate(
+      result.elements,
+      result.pictureOptions,
+      result.passthroughStatements,
+      result.preambleLines
+    );
+    expect(generated).toContain('\\tikzset{customStyle/.style={thick}}');
+    expect(generated).toContain('\\draw (0,0) .. controls (1,1) and (2,1) .. (3,0);');
+    expect(generated).toContain('50\\% done');
+  });
+
+  it('round-trips Logic Gate and Flowchart shapes without losing node type', () => {
+    const tikzCode = `
+\\begin{tikzpicture}
+  \\node[and gate US, draw] at (0, 0) {G1};
+  \\node[diamond, draw] at (2, 0) {Check};
+\\end{tikzpicture}
+`;
+    const parsed1 = codec.parse(tikzCode);
+    const gate = parsed1.elements.find(el => el.name === 'AND Gate');
+    const decision = parsed1.elements.find(el => el.name === 'Decision');
+    expect(gate).toBeDefined();
+    expect(decision).toBeDefined();
+
+    const generated = codec.generate(parsed1.elements, parsed1.pictureOptions);
+    const parsed2 = codec.parse(generated);
+    expect(parsed2.elements.some(el => el.name === 'AND Gate')).toBe(true);
+    expect(parsed2.elements.some(el => el.name === 'Decision')).toBe(true);
+  });
+
+  it('preserves CircuiTikZ labels, American Resistor, and curved to[...] paths verbatim', () => {
+    const tikzCode = `
+\\begin{tikzpicture}
+  \\draw (0, 0) to[R, l=$R_1$] (2, 0);
+  \\draw (0, -1) to[R, style=american, l=$R_2$] (2, -1);
+  \\draw (0, -2) to [out=45, in=135] (2, -2);
+  \\draw (0, -3) to[->, bend left] (2, -3);
+\\end{tikzpicture}
+`;
+    const parsed = codec.parse(tikzCode);
+    const iecR = parsed.elements.find(el => el.name === 'Resistor (IEC)');
+    const usR = parsed.elements.find(el => el.name === 'American Resistor');
+    expect(iecR?.label).toBe('$R_1$');
+    expect(usR?.label).toBe('$R_2$');
+    expect(parsed.passthroughStatements?.some(s => s.includes('out=45, in=135'))).toBe(true);
+    expect(parsed.passthroughStatements?.some(s => s.includes('bend left'))).toBe(true);
+  });
+});

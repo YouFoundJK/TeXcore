@@ -15,8 +15,15 @@ export default defineConfig([
     rules: {
       // Obsidian CSS variables are defined by the host app/theme and are not local declarations.
       'css/no-invalid-properties': 'off',
-      'css/no-important': 'warn',
-      'css/use-baseline': 'warn'
+      'css/no-important': 'error',
+      // Electron/Chromium ships modern CSS features cleanly across Obsidian Desktop.
+      'css/use-baseline': [
+        'error',
+        {
+          available: 'newly',
+          allowProperties: ['user-select']
+        }
+      ]
     }
   }
 ]);

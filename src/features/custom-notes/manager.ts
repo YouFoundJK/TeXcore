@@ -1,4 +1,4 @@
-import { Command, TFile } from 'obsidian';
+import { Command, TFile, normalizePath } from 'obsidian';
 import type LatexReferencer from '../../main';
 import { showNotice } from 'utils/obsidian';
 
@@ -13,14 +13,11 @@ export class CustomNoteManager {
 
   registerCommands() {
     // 1. Unregister all previously registered commands
-    const appCommands = this.plugin.app.commands;
-    if (appCommands && typeof appCommands.removeCommand === 'function') {
-      for (const cmdId of this.registeredCommandIds) {
-        try {
-          appCommands.removeCommand(cmdId);
-        } catch (e) {
-          console.error('Failed to remove custom note command', cmdId, e);
-        }
+    for (const cmdId of this.registeredCommandIds) {
+      try {
+        this.plugin.removeCommand(cmdId);
+      } catch (e) {
+        console.error('Failed to remove custom note command', cmdId, e);
       }
     }
     this.registeredCommandIds = [];
@@ -33,7 +30,6 @@ export class CustomNoteManager {
       const displayName =
         item.name || item.notePath.split('/').pop()?.replace(/\.md$/, '') || item.notePath;
       const commandId = `open-custom-note-${item.id}`;
-      const fullCommandId = `${this.plugin.manifest.id}:${commandId}`;
 
       const commandConfig: Command = {
         id: commandId,
@@ -53,14 +49,15 @@ export class CustomNoteManager {
       }
 
       this.plugin.addCommand(commandConfig);
-      this.registeredCommandIds.push(fullCommandId);
+      this.registeredCommandIds.push(commandId);
     }
   }
 
   async openCustomNote(notePath: string) {
-    let file = this.plugin.app.vault.getAbstractFileByPath(notePath);
-    if (!file && !notePath.endsWith('.md')) {
-      file = this.plugin.app.vault.getAbstractFileByPath(`${notePath}.md`);
+    const normalized = normalizePath(notePath);
+    let file = this.plugin.app.vault.getAbstractFileByPath(normalized);
+    if (!file && !normalized.endsWith('.md')) {
+      file = this.plugin.app.vault.getAbstractFileByPath(`${normalized}.md`);
     }
 
     if (file instanceof TFile) {

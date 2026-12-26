@@ -24,11 +24,11 @@ export class TextTransformSuggestModal extends FuzzySuggestModal<TextTransformSn
   }
 
   renderSuggestion(item: FuzzyMatch<TextTransformSnippet>, el: HTMLElement): void {
-    el.createEl('div', { text: item.item.name });
+    el.createDiv({ text: item.item.name });
     el.createEl('small', { text: item.item.description });
   }
 
-  onChooseItem(item: TextTransformSnippet, evt: MouseEvent | KeyboardEvent): void {
+  onChooseItem(item: TextTransformSnippet, _evt: MouseEvent | KeyboardEvent): void {
     const result = runTextTransformSnippet(this.editor, item);
     if (result.changedCount > 0) {
       showNotice(`Applied ${item.name} to ${result.changedCount} ${result.appliedOn}(s).`);

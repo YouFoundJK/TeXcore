@@ -72,11 +72,13 @@ extra_javascript:
   - assets/javascripts/nav-section-links.js
   - assets/javascripts/theme-logo.js
   - assets/javascripts/analytics-events.js
+  - assets/javascripts/version-switcher.js
 
 extra_css:
   - assets/stylesheets/site-polish.css
   - assets/stylesheets/nav-section-links.css
   - assets/stylesheets/custom-footer.css
+  - assets/stylesheets/version-switcher.css
 
 plugins:
   - search
@@ -86,6 +88,7 @@ plugins:
       enable_creation_date: true
       type: datetime
   - git-committers:
+      enabled: !ENV [CI, false]
       repository: YouFoundJK/TeXcore
       cache_dir: .cache/plugin/git-committers
       branch: main

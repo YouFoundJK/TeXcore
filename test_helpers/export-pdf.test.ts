@@ -292,5 +292,19 @@ describe('Export PDF Subsystem Unit Tests', () => {
       expect(destroyMock).toHaveBeenCalledTimes(1);
       getContextSpy.mockRestore();
     });
+
+    test('makeWebviewJs safely JSON-encodes malicious title containing backticks and template interpolation', () => {
+      const dummyFile = new TFile();
+      dummyFile.name = 'SafeTitle.md';
+      const mockPlugin = { app: {}, settings: {} } as unknown as LatexReferencer;
+      const modal = new ExportConfigModal(mockPlugin, dummyFile);
+      const evilDoc = document.implementation.createHTMLDocument(
+        'Evil ` + process.exit(1) + `${alert(1)}'
+      );
+      const js = modal.makeWebviewJs(evilDoc);
+      expect(js).toContain(
+        `document.title = ${JSON.stringify('Evil ` + process.exit(1) + `${alert(1)}')};`
+      );
+    });
   });
 });

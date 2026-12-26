@@ -1,5 +1,6 @@
 import LatexReferencer from '../../../main';
 import { renderMath, finishRenderMath } from 'obsidian';
+import { colorToTikzOptionValue } from '../../../utils/color';
 
 export class TikzTextRenderer {
   private cache = new Map<string, SVGElement>();
@@ -94,8 +95,8 @@ export class TikzTextRenderer {
           teXContent = `$${teXContent}$`;
         }
 
-        const colorOption =
-          color && color !== '#f8e7ad' && color !== 'currentColor' ? `, text={${color}}` : '';
+        const tikzColor = color ? colorToTikzOptionValue(color) : null;
+        const colorOption = tikzColor ? `, text=${tikzColor}` : '';
 
         const snippet = `\\begin{tikzpicture}\n\\node[inner sep=0pt, outer sep=0pt${colorOption}, font=${fontMacro}] at (0, 0) {${teXContent}};\n\\end{tikzpicture}`;
 

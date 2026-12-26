@@ -60,45 +60,31 @@ export function generateEqId(prefix?: string, length: number = 8): string {
 }
 
 export function showNotice(message: string, duration?: number): Notice {
-  const NoticeConstructor = Notice;
-  return new NoticeConstructor(message, duration);
+  return new Notice(message, duration);
 }
 
-export function setCssProps(el: HTMLElement, props: Record<string, string>) {
+export function setCssProps(el: HTMLElement | SVGElement, props: Record<string, string>): void {
+  const target = el as HTMLElement & { setCssProps?: (p: Record<string, string>) => void };
+  if (typeof target.setCssProps === 'function') {
+    target.setCssProps(props);
+    return;
+  }
   for (const [key, value] of Object.entries(props)) {
     el.style.setProperty(key, value);
   }
 }
 
-export function getSyncFileContent(app: App, file: TFile): string | null {
-  if (!file) return null;
-  try {
-    const vaultAny = app.vault as unknown as Record<string, unknown>;
-    if (typeof vaultAny.cachedReadSync === 'function') {
-      const content = (vaultAny.cachedReadSync as (f: TFile) => string)(file);
-      if (typeof content === 'string') return content;
-    }
-    if (typeof vaultAny.readSync === 'function') {
-      const content = (vaultAny.readSync as (f: TFile) => string)(file);
-      if (typeof content === 'string') return content;
-    }
-    const adapterAny = app.vault.adapter as unknown as Record<string, unknown>;
-    if (typeof adapterAny?.readSync === 'function') {
-      const content = (adapterAny.readSync as (p: string) => string)(file.path);
-      if (typeof content === 'string') return content;
-    }
-    if (
-      typeof adapterAny?.getFullPath === 'function' &&
-      adapterAny?.fs &&
-      typeof (adapterAny.fs as Record<string, unknown>).readFileSync === 'function'
-    ) {
-      const fullPath = (adapterAny.getFullPath as (p: string) => string)(file.path);
-      const fsAny = adapterAny.fs as { readFileSync: (p: string, enc: string) => string };
-      const content = fsAny.readFileSync(fullPath, 'utf8');
-      if (typeof content === 'string') return content;
-    }
-  } catch (err) {
-    console.warn('[ObsiTeX] Sync read error for file:', file.path, err);
-  }
-  return null;
+export function isElement(node: unknown): node is Element {
+  return Boolean(node && typeof node === 'object' && (node as Node).nodeType === 1);
+}
+
+export function isHtmlElement(node: unknown): node is HTMLElement {
+  return (
+    isElement(node) &&
+    (node.namespaceURI === 'http://www.w3.org/1999/xhtml' || node.namespaceURI === null)
+  );
+}
+
+export function isHtmlTableElement(node: unknown): node is HTMLTableElement {
+  return isHtmlElement(node) && node.tagName.toLowerCase() === 'table';
 }

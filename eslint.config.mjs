@@ -1,34 +1,71 @@
+import { defineConfig, globalIgnores } from 'eslint/config';
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import obsidianmd from 'eslint-plugin-obsidianmd';
-import reactHooks from 'eslint-plugin-react-hooks';
-import { fixupPluginRules } from '@eslint/compat';
+import { DEFAULT_ACRONYMS } from 'eslint-plugin-obsidianmd/dist/lib/rules/ui/acronyms.js';
+import { DEFAULT_BRANDS } from 'eslint-plugin-obsidianmd/dist/lib/rules/ui/brands.js';
 import globals from 'globals';
 
-export default tseslint.config(
+const SENTENCE_CASE_OPTIONS = {
+  acronyms: [
+    ...DEFAULT_ACRONYMS,
+    'RRGGBB',
+    'RRGGBBAA',
+    'TOC',
+    'CM6',
+    'DVI',
+    'WASM',
+    'RCE',
+    'UA',
+    'WCAG'
+  ],
+  brands: [
+    ...DEFAULT_BRANDS,
+    'TeXcore',
+    'ObsiTeX',
+    'ObsiTeXcore',
+    'TikZ',
+    'TikZJax',
+    'CircuiTikZ',
+    'LaTeX',
+    'MathJax',
+    'Zotero',
+    'Ko-fi',
+    'Obsidian'
+  ]
+};
+
+export default defineConfig(
+  globalIgnores([
+    'node_modules/**',
+    'dist/**',
+    'build/**',
+    'main.js',
+    '*.min.js',
+    '*.mjs',
+    'jest.config.js',
+    'web/**',
+    'docs/**',
+    'site/**',
+    'coverage/**',
+    'release-artifacts/**',
+    'scratch/**',
+    'manifest-beta.json',
+    'obsidian-dev-vault/**',
+    'tools/**',
+    'versions.json'
+  ]),
   {
-    ignores: [
-      'node_modules/**',
-      'dist/**',
-      'build/**',
-      'main.js',
-      '*.min.js',
-      'web/**',
-      'docs/**',
-      'coverage/**',
-      'obsidian-dev-vault/**',
-      'tools/**'
-    ],
     linterOptions: {
       reportUnusedDisableDirectives: 'error'
     }
   },
   {
     ...js.configs.recommended,
-    files: ['**/*.{js,cjs,mjs,ts,tsx}']
+    files: ['src/**/*.{ts,js}', 'test_helpers/**/*.ts', '__mocks__/**/*.ts']
   },
   ...tseslint.configs.recommended,
-  ...obsidianmd.configs.recommended,
+  ...obsidianmd.configs.recommendedWithLocalesEn,
   {
     files: ['src/**/*.{test,spec}.{ts,tsx}', 'test_helpers/**/*.{ts,tsx}', '__mocks__/**/*.ts'],
     languageOptions: {
@@ -41,11 +78,7 @@ export default tseslint.config(
       }
     },
     rules: {
-      // Tests may legitimately use Node built-ins (e.g. reading fixture files).
-      // Keep this rule enabled for `src/**` to avoid shipping Node-only imports in the plugin runtime.
       'import/no-nodejs-modules': 'off',
-      'obsidianmd/no-nodejs-modules': 'off',
-      // Tests run in Node and may use test harness globals instead of Obsidian's active document.
       'obsidianmd/prefer-active-doc': 'off',
       'no-restricted-properties': [
         'error',
@@ -68,34 +101,30 @@ export default tseslint.config(
     }
   },
   {
-    files: ['src/**/*.{ts,tsx}'],
-    ignores: ['src/**/*.{test,spec}.{ts,tsx}'],
+    files: ['src/**/*.ts'],
+    ignores: ['src/**/*.{test,spec}.ts'],
     languageOptions: {
-      ecmaVersion: 2020,
+      ecmaVersion: 2022,
       sourceType: 'module',
       globals: {
-        ...globals.browser,
-        ...globals.node,
-        React: 'readonly'
+        ...globals.browser
       },
       parserOptions: {
-        ecmaFeatures: {
-          jsx: true
-        },
         project: './tsconfig.json'
       }
     },
-    plugins: {
-      'react-hooks': fixupPluginRules(reactHooks),
-      obsidianmd: obsidianmd
-    },
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
-      '@typescript-eslint/no-unused-vars': 'error',
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_'
+        }
+      ],
       '@typescript-eslint/explicit-module-boundary-types': 'off',
       '@typescript-eslint/no-non-null-assertion': 'warn',
-      'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'warn',
       'no-console': 'off',
       'no-debugger': 'error',
       'prefer-const': 'error',
@@ -107,34 +136,32 @@ export default tseslint.config(
           message: 'Use showNotice(...) instead of new Notice(...).'
         }
       ],
-      // Upgrade the Obsidian trash rule from warn to error.
       'obsidianmd/prefer-file-manager-trash-file': 'error',
-
-      // Type assertions
       '@typescript-eslint/no-unnecessary-type-assertion': 'warn',
       '@typescript-eslint/no-unsafe-argument': 'warn',
       '@typescript-eslint/prefer-as-const': 'warn',
       '@typescript-eslint/no-unsafe-return': 'warn',
-
-      // Code style
-      eqeqeq: ['error', 'always'], // Require === and !== instead of == and !=
-      'prefer-template': 'warn', // Use template literals instead of string concatenation
-      '@typescript-eslint/array-type': ['warn', { default: 'array' }], // Prefer T[] over Array<T>
-      'prefer-object-spread': 'warn', // Use {...obj} instead of Object.assign()
-      curly: ['warn', 'multi-line'], // Require curly braces for multi-line blocks
-      'no-else-return': 'warn', // Remove unnecessary else after return
-      'obsidianmd/ui/sentence-case': [
-        'warn',
-        {
-          acronyms: ['RRGGBB', 'RRGGBBAA']
-        }
-      ]
+      eqeqeq: ['error', 'always'],
+      'prefer-template': 'warn',
+      '@typescript-eslint/array-type': ['warn', { default: 'array' }],
+      'prefer-object-spread': 'warn',
+      curly: ['warn', 'multi-line'],
+      'no-else-return': 'warn',
+      // minAppVersion is 1.7.2; MathSettingTab uses a custom multi-tab UI where getSettingDefinitions() suppresses display() on 1.13+.
+      'obsidianmd/settings-tab/prefer-setting-definitions': 'off',
+      'obsidianmd/ui/sentence-case': ['error', SENTENCE_CASE_OPTIONS]
     }
   },
   {
-    files: ['src/utils/eventActions.ts'],
+    files: ['src/utils/obsidian.ts'],
     rules: {
-      'no-restricted-syntax': 'warn'
+      'no-restricted-syntax': 'off'
+    }
+  },
+  {
+    files: ['src/i18n/en.json'],
+    rules: {
+      'obsidianmd/ui/sentence-case-json': ['error', SENTENCE_CASE_OPTIONS]
     }
   }
 );

@@ -116,6 +116,13 @@ export function modifyDest(doc: Document): Map<string, string> {
     data.set(rawId, flag);
     const altId = rawId.startsWith('^') ? rawId.substring(1) : `^${rawId}`;
     data.set(altId, flag);
+
+    const sectionEl = blockEl.closest<HTMLElement>('section[data-source-title]');
+    const sectionTitle = sectionEl?.dataset.sourceTitle;
+    if (sectionTitle) {
+      data.set(`${sectionTitle}#${rawId}`, flag);
+      data.set(`${sectionTitle}#${altId}`, flag);
+    }
   });
 
   return data;
@@ -125,7 +132,7 @@ function convertMapKeysToLowercase(map: Map<string, string>) {
   return new Map(Array.from(map).map(([key, value]) => [key?.toLowerCase(), value]));
 }
 
-export function fixAnchors(doc: Document, dest: Map<string, string>, basename: string) {
+export function fixAnchors(doc: Document, dest: Map<string, string>, _basename: string) {
   const lowerDest = convertMapKeysToLowercase(dest);
 
   doc.querySelectorAll('a.internal-link').forEach((el: Element) => {

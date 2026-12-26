@@ -1,13 +1,12 @@
 {
   "settings": {
-    "title": "TeXcore settings",
     "description": "Switch between focused setting groups to keep configuration lighter and easier to scan.",
     "tab": {
       "general": "General",
       "generalDesc": "Configure equation numbering, referencing, and autocomplete settings.",
       "integrations": "Integrations",
-      "integrationsDesc": "Configure integrations such as pdf exports, Tikzjax rendering, and Zotero clean up.",
-      "hotkeys": "Custom Notes",
+      "integrationsDesc": "Configure integrations such as PDF exports, TikZJax rendering, and Zotero cleanup.",
+      "hotkeys": "Shortcuts & callouts",
       "hotkeysDesc": "Configure keyboard shortcuts to quickly open specific notes.",
       "changelog": "What's new",
       "changelogDesc": "View recent changes and new features."
@@ -17,16 +16,16 @@
     },
     "footer": {
       "question": "Do you like what you see?",
-      "supportOnKofi": "☕ Buy me a coffee",
-      "suggestFeature": "💡 Suggest a new feature",
-      "reportBug": "🐛 Raise an issue"
+      "supportOnKofi": "Buy me a coffee",
+      "suggestFeature": "Suggest a new feature",
+      "reportBug": "Raise an issue"
     }
   },
   "modals": {
     "whatsNew": {
       "title": "What's new in TeXcore",
       "openSettings": "Open settings",
-      "supportKofi": "Support development / ko-fi"
+      "supportKofi": "Support development / Ko-fi"
     }
   }
 }

@@ -2,7 +2,8 @@ import { Editor, MarkdownFileInfo, MarkdownView, Menu, editorLivePreviewField } 
 import { EditorView } from '@codemirror/view';
 import { around } from 'monkey-around';
 import type LatexReferencer from '../../main';
-import { showNotice } from '../../utils/obsidian';
+import { registerWindowTracker } from '../../utils/cm-utils';
+import { isElement, showNotice } from '../../utils/obsidian';
 import {
   CellRect,
   LocatedTableBlock,
@@ -241,19 +242,29 @@ export class TableMergeSelectionManager {
   constructor(private plugin: LatexReferencer) {}
 
   public register(): () => void {
-    const doc = activeDocument;
+    const cleanupWindows = registerWindowTracker(this.plugin, win => {
+      const doc = win.document;
 
-    const onPointerDown = (evt: PointerEvent) => this.handlePointerDown(evt);
-    const onPointerMove = (evt: PointerEvent) => this.handlePointerMove(evt);
-    const onPointerUp = () => this.handlePointerUp();
-    const onKeyDown = (evt: KeyboardEvent) => this.handleKeyDown(evt);
-    const onContextMenu = (evt: MouseEvent) => this.handleBubbleContextMenu(evt);
+      const onPointerDown = (evt: PointerEvent) => this.handlePointerDown(evt);
+      const onPointerMove = (evt: PointerEvent) => this.handlePointerMove(evt);
+      const onPointerUp = () => this.handlePointerUp();
+      const onKeyDown = (evt: KeyboardEvent) => this.handleKeyDown(evt);
+      const onContextMenu = (evt: MouseEvent) => this.handleBubbleContextMenu(evt);
 
-    doc.addEventListener('pointerdown', onPointerDown, true);
-    doc.addEventListener('pointermove', onPointerMove, true);
-    doc.addEventListener('pointerup', onPointerUp, true);
-    doc.addEventListener('keydown', onKeyDown, true);
-    doc.addEventListener('contextmenu', onContextMenu, false);
+      doc.addEventListener('pointerdown', onPointerDown, true);
+      doc.addEventListener('pointermove', onPointerMove, true);
+      doc.addEventListener('pointerup', onPointerUp, true);
+      doc.addEventListener('keydown', onKeyDown, true);
+      doc.addEventListener('contextmenu', onContextMenu, false);
+
+      return () => {
+        doc.removeEventListener('pointerdown', onPointerDown, true);
+        doc.removeEventListener('pointermove', onPointerMove, true);
+        doc.removeEventListener('pointerup', onPointerUp, true);
+        doc.removeEventListener('keydown', onKeyDown, true);
+        doc.removeEventListener('contextmenu', onContextMenu, false);
+      };
+    });
 
     const editorMenuRef = this.plugin.app.workspace.on(
       'editor-menu',
@@ -268,11 +279,7 @@ export class TableMergeSelectionManager {
 
     return () => {
       this.clearVisualSelection();
-      doc.removeEventListener('pointerdown', onPointerDown, true);
-      doc.removeEventListener('pointermove', onPointerMove, true);
-      doc.removeEventListener('pointerup', onPointerUp, true);
-      doc.removeEventListener('keydown', onKeyDown, true);
-      doc.removeEventListener('contextmenu', onContextMenu, false);
+      cleanupWindows();
       this.plugin.app.workspace.offref(editorMenuRef);
       uninstallMenuPatch();
     };
@@ -329,7 +336,7 @@ export class TableMergeSelectionManager {
   }
 
   private handlePointerDown(evt: PointerEvent) {
-    const target = evt.target instanceof Element ? evt.target : null;
+    const target = isElement(evt.target) ? evt.target : null;
     if (target?.closest('.menu')) {
       return;
     }
@@ -587,10 +594,10 @@ export class TableMergeSelectionManager {
     // 3. Check native DOM Selection spanning two distinct cells in tableEl
     const domSel = activeDocument.getSelection();
     if (domSel && !domSel.isCollapsed && domSel.anchorNode && domSel.focusNode) {
-      const anchorEl = domSel.anchorNode.instanceOf(Element)
+      const anchorEl = isElement(domSel.anchorNode)
         ? domSel.anchorNode
         : domSel.anchorNode.parentElement;
-      const focusEl = domSel.focusNode.instanceOf(Element)
+      const focusEl = isElement(domSel.focusNode)
         ? domSel.focusNode
         : domSel.focusNode.parentElement;
       const cellA = anchorEl?.closest<HTMLTableCellElement>('td, th') ?? null;
@@ -644,7 +651,7 @@ export class TableMergeSelectionManager {
       }
     }
 
-    const target = evt.target instanceof Element ? evt.target : null;
+    const target = isElement(evt.target) ? evt.target : null;
     const cellEl = target?.closest<HTMLTableCellElement>('td, th') ?? null;
     const tableEl = cellEl?.closest<HTMLTableElement>('table') ?? null;
     if (!tableEl || !isEditableSourceTable(tableEl)) {
@@ -745,7 +752,7 @@ export class TableMergeSelectionManager {
     menu.addSeparator();
     menu.addItem(item => {
       item
-        .setTitle('TeXcore: Merge cells')
+        .setTitle('Merge cells')
         .setIcon('table-cells-merge')
         .onClick(() => {
           this.replaceTableWithMergedGrid(cm, located, rect);
@@ -810,7 +817,7 @@ export class TableMergeSelectionManager {
     if (canMerge) {
       menu.addItem(item => {
         item
-          .setTitle('TeXcore: Merge cells')
+          .setTitle('Merge cells')
           .setIcon('table-cells-merge')
           .onClick(() => {
             this.clearVisualSelection();
@@ -822,7 +829,7 @@ export class TableMergeSelectionManager {
     if (canUnmerge && clickedCoords) {
       menu.addItem(item => {
         item
-          .setTitle('TeXcore: Unmerge cells')
+          .setTitle('Unmerge cells')
           .setIcon('table-cells-split')
           .onClick(() => {
             this.clearVisualSelection();
@@ -836,7 +843,7 @@ export class TableMergeSelectionManager {
     if (canConvertToMd) {
       menu.addItem(item => {
         item
-          .setTitle('TeXcore: Convert table to Markdown')
+          .setTitle('Convert table to Markdown')
           .setIcon('table')
           .onClick(() => {
             this.clearVisualSelection();
@@ -850,8 +857,8 @@ export class TableMergeSelectionManager {
     if (includeEditHtmlAction && located.kind === 'html') {
       menu.addItem(item => {
         item
-          .setTitle('TeXcore: Edit table source')
-          .setIcon('code-2')
+          .setTitle('Edit table source')
+          .setIcon('code-xml')
           .onClick(() => {
             this.clearVisualSelection();
             editorView.dispatch({

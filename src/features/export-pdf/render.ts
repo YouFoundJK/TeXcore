@@ -2,7 +2,7 @@ import { App, Component, MarkdownRenderer, TFile } from 'obsidian';
 import type { TConfig } from '../../ui/export-pdf/modal';
 import { copyAttributes, fixAnchors, modifyDest } from './utils';
 import { checkAndFixCalloutMath } from '../../utils/fixer';
-import { showNotice } from 'utils/obsidian';
+import { isHtmlElement, showNotice } from 'utils/obsidian';
 
 export function getAllStyles() {
   const cssTexts: string[] = [];
@@ -11,11 +11,11 @@ export function getAllStyles() {
     let id: string | undefined = undefined;
     let href: string | undefined = undefined;
     if (sheet.ownerNode) {
-      if (sheet.ownerNode.instanceOf(HTMLElement)) {
+      if (isHtmlElement(sheet.ownerNode)) {
         id = sheet.ownerNode.id;
-      }
-      if (sheet.ownerNode.instanceOf(HTMLLinkElement)) {
-        href = sheet.ownerNode.href;
+        if (sheet.ownerNode.tagName.toLowerCase() === 'link') {
+          href = (sheet.ownerNode as HTMLLinkElement).href;
+        }
       }
     }
 
@@ -151,9 +151,6 @@ export type ParamType = {
 
 // 逆向原生打印函数
 export async function renderMarkdown({ app, file, config, extra }: ParamType) {
-  const ws = app.workspace;
-  const leaf = ws.getLeaf(true);
-  await leaf.openFile(file);
   const data: string = await app.vault.cachedRead(file);
   if (!data) {
     showNotice('Data is empty!');
@@ -186,107 +183,128 @@ export async function renderMarkdown({ app, file, config, extra }: ParamType) {
   comp.load();
 
   const printEl = activeDocument.body.createDiv('print');
-  const viewEl = printEl.createDiv({
-    cls: `markdown-preview-view markdown-rendered ${cssclasses.join(' ')}`
-  });
+  try {
+    const viewEl = printEl.createDiv({
+      cls: `markdown-preview-view markdown-rendered ${cssclasses.join(' ')}`
+    });
 
-  viewEl.toggleClass('rtl', app.vault.getConfig('rightToLeft') as boolean);
-  viewEl.toggleClass(
-    'show-properties',
-    'hidden' !== (app.vault.getConfig('propertiesInDocument') as string)
-  );
+    viewEl.toggleClass('rtl', app.vault.getConfig('rightToLeft') as boolean);
+    viewEl.toggleClass(
+      'show-properties',
+      'hidden' !== (app.vault.getConfig('propertiesInDocument') as string)
+    );
 
-  const title = extra?.title ?? (frontMatter?.title as string | undefined) ?? file.basename;
-  viewEl.createEl('h1', { text: title }, e => {
-    e.addClass('__title__');
-    e.style.display = config.showTitle ? 'block' : 'none';
-    e.id = extra?.id ?? '';
-  });
+    const title = extra?.title ?? (frontMatter?.title as string | undefined) ?? file.basename;
+    viewEl.createEl('h1', { text: title }, e => {
+      e.addClass('__title__');
+      e.style.display = config.showTitle ? 'block' : 'none';
+      e.id = extra?.id ?? '';
+    });
 
-  const cache = app.metadataCache.getFileCache(file);
+    const cache = app.metadataCache.getFileCache(file);
 
-  const blocks = new Map(Object.entries(cache?.blocks ?? {}));
-  const lines = (data?.split('\n') ?? []).map((line, i) => {
-    for (const {
-      id,
-      position: { start, end }
-    } of blocks.values()) {
-      const blockid = `^${id}`;
-      if (line.includes(blockid) && i >= start.line && i <= end.line) {
-        blocks.delete(id);
-        return line.replace(blockid, `<span id="${blockid}" class="blockid"></span> ${blockid}`);
+    const blocks = new Map(Object.entries(cache?.blocks ?? {}));
+    const mathSectionLines = new Set<number>();
+    for (const sec of cache?.sections ?? []) {
+      if (sec.type === 'math') {
+        for (let ln = sec.position.start.line; ln <= sec.position.end.line; ln++) {
+          mathSectionLines.add(ln);
+        }
       }
     }
-    return line;
-  });
 
-  [...blocks.values()].forEach(({ id, position: { start } }) => {
-    const idx = start.line;
-    if (idx < lines.length) {
-      lines[idx] = `<span id="^${id}" class="blockid"></span>\n\n${lines[idx]}`;
-    }
-  });
-
-  const promises: AyncFnType[] = [];
-
-  const tempContainer = activeDocument.createElement('div');
-  const linesContent = lines.join('\n');
-  const fixedContent = checkAndFixCalloutMath(linesContent) ?? linesContent;
-
-  await MarkdownRenderer.render(app, fixedContent, tempContainer, file.path, comp);
-
-  const el = createFragment();
-  Array.from(tempContainer.children).forEach(item => {
-    el.createDiv({}, t => {
-      return t.appendChild(item);
+    const lines = (data?.split('\n') ?? []).map((line, i) => {
+      if (mathSectionLines.has(i) || line.trimStart().startsWith('$$')) {
+        return line;
+      }
+      for (const {
+        id,
+        position: { start, end }
+      } of blocks.values()) {
+        const blockid = `^${id}`;
+        if (line.includes(blockid) && i >= start.line && i <= end.line) {
+          blocks.delete(id);
+          return line.replace(blockid, `<span id="${blockid}" class="blockid"></span> ${blockid}`);
+        }
+      }
+      return line;
     });
-  });
 
-  viewEl.appendChild(el);
+    [...blocks.values()].forEach(({ id, position: { start } }) => {
+      const idx = start.line;
+      if (
+        idx < lines.length &&
+        !mathSectionLines.has(idx) &&
+        !lines[idx].trimStart().startsWith('$$')
+      ) {
+        lines[idx] = `<span id="^${id}" class="blockid"></span>\n\n${lines[idx]}`;
+      }
+    });
 
-  await MarkdownRenderer.postProcess(app, {
-    docId: generateDocId(16),
-    sourcePath: file.path,
-    frontmatter: {},
-    promises,
-    addChild: function (e: Component) {
-      return comp.addChild(e);
-    },
-    getSectionInfo: function () {
-      return null;
-    },
-    containerEl: viewEl,
-    el: viewEl,
-    displayMode: true
-  });
-  await Promise.all(promises);
+    const promises: AyncFnType[] = [];
 
-  printEl.findAll('a.internal-link').forEach((el: HTMLElement) => {
-    const [title, anchor] = el.dataset.href?.split('#') ?? [];
+    const tempContainer = activeDocument.createElement('div');
+    const linesContent = lines.join('\n');
+    const fixedContent = checkAndFixCalloutMath(linesContent) ?? linesContent;
 
-    if ((!title || title?.length === 0 || title === file.basename) && anchor && anchor.length > 0) {
-      return;
+    await MarkdownRenderer.render(app, fixedContent, tempContainer, file.path, comp);
+
+    const el = activeDocument.createDocumentFragment();
+    Array.from(tempContainer.children).forEach(item => {
+      const wrapper = activeDocument.createElement('div');
+      wrapper.appendChild(item);
+      el.appendChild(wrapper);
+    });
+
+    viewEl.appendChild(el);
+
+    await MarkdownRenderer.postProcess(app, {
+      docId: generateDocId(16),
+      sourcePath: file.path,
+      frontmatter: {},
+      promises,
+      addChild: function (e: Component) {
+        return comp.addChild(e);
+      },
+      getSectionInfo: function () {
+        return null;
+      },
+      containerEl: viewEl,
+      el: viewEl,
+      displayMode: true
+    });
+    await Promise.all(promises);
+
+    printEl.findAll('a.internal-link').forEach((linkEl: HTMLElement) => {
+      const [linkTitle, anchor] = linkEl.dataset.href?.split('#') ?? [];
+
+      if (anchor && anchor.length > 0) {
+        return;
+      }
+
+      if (!linkTitle || linkTitle.length === 0 || linkTitle === file.basename) {
+        return;
+      }
+
+      linkEl.removeAttribute('href');
+    });
+    try {
+      await fixWaitRender(data, viewEl);
+    } catch {
+      console.warn('wait timeout');
     }
 
-    el.removeAttribute('href');
-  });
-  try {
-    await fixWaitRender(data, viewEl);
-  } catch {
-    console.warn('wait timeout');
+    fixCanvasToImage(viewEl);
+
+    const doc = activeDocument.implementation.createHTMLDocument('document');
+    doc.body.appendChild(printEl.cloneNode(true));
+    doc.title = title;
+    return { doc, frontMatter, file };
+  } finally {
+    printEl.detach();
+    printEl.remove();
+    comp.unload();
   }
-
-  fixCanvasToImage(viewEl);
-
-  const doc = activeDocument.implementation.createHTMLDocument('document');
-  doc.body.appendChild(printEl.cloneNode(true));
-
-  printEl.detach();
-  comp.unload();
-  printEl.remove();
-  doc.title = title;
-  leaf.detach();
-  return { doc, frontMatter, file };
 }
 
 export function fixDoc(doc: Document, title: string) {
@@ -300,7 +318,8 @@ export function encodeEmbeds(doc: Document) {
   const spans = Array.from(doc.querySelectorAll('span.markdown-embed')).reverse();
   spans.forEach((el: Element) => {
     const span = el as HTMLElement;
-    span['innerHTML'] = encodeURIComponent(span['innerHTML']);
+    span.setAttribute('data-texcore-embed-html', encodeURIComponent(span.innerHTML));
+    span.replaceChildren();
   });
 }
 
@@ -350,7 +369,7 @@ export function createWebview(scale = 1.25) {
      border: 1px solid #f2f2f2;
     `
   );
-  webview.setAttribute('nodeintegration', 'true');
+  // Security: NEVER enable nodeintegration inside PDF preview guest webview.
   return webview;
 }
 

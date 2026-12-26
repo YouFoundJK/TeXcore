@@ -552,7 +552,7 @@ export async function exportToPDF(
 }
 
 export async function getOutputFile(filename: string, isTimestamp?: boolean) {
-  if (!electron) return;
+  if (!electron?.remote?.dialog) return;
   const result = await electron.remote.dialog.showSaveDialog({
     title: 'Export to PDF',
     defaultPath: `${filename + (isTimestamp ? `-${Date.now()}` : '')}.pdf`,
@@ -569,8 +569,8 @@ export async function getOutputFile(filename: string, isTimestamp?: boolean) {
   return result.filePath;
 }
 
-export async function getOutputPath(filename: string, isTimestamp?: boolean) {
-  if (!electron) return;
+export async function getOutputPath(filename: string, _isTimestamp?: boolean) {
+  if (!electron?.remote?.dialog) return;
   const result = await electron.remote.dialog.showOpenDialog({
     title: 'Export to PDF',
     defaultPath: filename,

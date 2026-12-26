@@ -15,6 +15,7 @@ export class LinkAutocomplete extends EditorSuggest<EquationBlock> implements Su
   constructor(public plugin: LatexReferencer) {
     super(plugin.app);
     this.core = new ActiveNoteSearchCore(this);
+    this.core.setScope();
   }
 
   getEditor(): Editor {

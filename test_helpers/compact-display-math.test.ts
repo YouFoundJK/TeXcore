@@ -329,4 +329,14 @@ describe('Compact Display Math via runTextTransformSnippet', () => {
     expect(result).toEqual({ changedCount: 0, appliedOn: 'line' });
     expect(editor.getValue()).toBe(initial);
   });
+
+  it('12. Callout display math (> $$) -> cursor inside compacts cleanly preserving > prefix', () => {
+    const initial = ['> $$', '> a', '> +', '> b', '> $$'].join('\n');
+    const editor = createMockEditor(initial, { line: 1, ch: 2 });
+
+    const result = runTextTransformSnippet(editor, compactSnippet);
+
+    expect(result).toEqual({ changedCount: 1, appliedOn: 'block' });
+    expect(editor.getValue()).toBe(['> $$', '> a + b', '> $$'].join('\n'));
+  });
 });

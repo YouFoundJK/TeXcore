@@ -40,9 +40,12 @@ export class ActiveNoteIO extends FileIO {
     this.editor.setLine(lineNumber, text);
   }
 
-  async setRange(position: Pos, text: string, _expectedOriginal?: string): Promise<void> {
+  async setRange(position: Pos, text: string, expectedOriginal?: string): Promise<void> {
     const from = locToEditorPosition(position.start);
     const to = locToEditorPosition(position.end);
+    if (expectedOriginal !== undefined && this.editor.getRange(from, to) !== expectedOriginal) {
+      return;
+    }
     this.editor.replaceRange(text, from, to);
   }
 
@@ -79,9 +82,10 @@ export class NonActiveNoteIO extends FileIO {
 
   async setLine(lineNumber: number, text: string): Promise<void> {
     await this.plugin.app.vault.process(this.file, (data: string): string => {
+      const eol = data.includes('\r\n') ? '\r\n' : '\n';
       const lines = splitIntoLines(data);
       lines[lineNumber] = text;
-      return lines.join('\n');
+      return lines.join(eol);
     });
   }
 
@@ -101,9 +105,10 @@ export class NonActiveNoteIO extends FileIO {
 
   async insertLine(lineNumber: number, text: string): Promise<void> {
     await this.plugin.app.vault.process(this.file, (data: string): string => {
+      const eol = data.includes('\r\n') ? '\r\n' : '\n';
       const lines = splitIntoLines(data);
       insertAt(lines, text, lineNumber);
-      return lines.join('\n');
+      return lines.join(eol);
     });
   }
 
@@ -128,9 +133,16 @@ export function getIO(
   file: TFile,
   activeMarkdownView?: MarkdownView | null
 ) {
-  activeMarkdownView = activeMarkdownView ?? plugin.app.workspace.getActiveViewOfType(MarkdownView);
-  if (activeMarkdownView && activeMarkdownView.file === file && isEditingView(activeMarkdownView)) {
-    return new ActiveNoteIO(plugin, file, activeMarkdownView.editor);
+  const active = activeMarkdownView ?? plugin.app.workspace.getActiveViewOfType(MarkdownView);
+  if (active && active.file?.path === file.path && isEditingView(active)) {
+    return new ActiveNoteIO(plugin, file, active.editor);
+  }
+  const leaves = plugin.app.workspace?.getLeavesOfType?.('markdown') ?? [];
+  for (const leaf of leaves) {
+    const view = leaf.view;
+    if (view instanceof MarkdownView && view.file?.path === file.path && isEditingView(view)) {
+      return new ActiveNoteIO(plugin, file, view.editor);
+    }
   }
   return new NonActiveNoteIO(plugin, file);
 }

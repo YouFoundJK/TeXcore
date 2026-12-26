@@ -10,12 +10,9 @@ import {
   computeLineStarts,
   offsetToLineCol,
   stripCalloutPrefix,
-  extractEquationId
+  extractEquationId,
+  extractManualTag
 } from 'utils/parse';
-
-function stripLatexComments(text: string): string {
-  return text.replace(/(^|[^\\])((?:\\\\)*)%[^\n]*/g, '$1$2');
-}
 
 export class ActiveNoteEquationProvider {
   constructor(public app: App) {}
@@ -42,12 +39,21 @@ export class ActiveNoteEquationProvider {
       }
 
       const blockId = extractEquationId(trimmedMathText, trailingAfterBlock, true);
+      const parsedTag = extractManualTag(trimmedMathText);
 
-      const mathWithoutComments = stripLatexComments(trimmedMathText);
-      const tagMatch = mathWithoutComments.match(/\\tag\*?\{(.*?[^\s])\}/);
       let manualTag: string | null = null;
-      if (tagMatch && !blockId) {
-        manualTag = tagMatch[1].split('.')[0];
+      let legacyNumericTag: string | null = null;
+      let isStarredTag = false;
+
+      if (parsedTag) {
+        isStarredTag = parsedTag.isStarred;
+        if (parsedTag.isStarred || !blockId || !parsedTag.isNumericLike) {
+          // User-authored custom tag (e.g., \tag{Euler}, \tag*{*}, or manual \tag{1} on unlabelled equation)
+          manualTag = parsedTag.content;
+        } else {
+          // Legacy auto-injected numeric \tag{...} on a TeXcore-managed equation (% id: eq-...)
+          legacyNumericTag = parsedTag.content;
+        }
       }
 
       const comments = parseMarkdownComment(trimmedMathText);
@@ -82,6 +88,8 @@ export class ActiveNoteEquationProvider {
         $position: { start: position.start.line, end: position.end.line },
         $mathText: trimmedMathText,
         $manualTag: manualTag,
+        $legacyNumericTag: legacyNumericTag,
+        $isStarredTag: isStarredTag,
         $label: label,
         $display: display,
         $printName: null,

@@ -8,7 +8,7 @@ describe('MockVault API tests', () => {
     const vault = app.vault;
 
     expect(vault.getName()).toBe('Mock Vault');
-    expect(vault.getRoot().isRootVal).toBe(true);
+    expect((vault.getRoot() as unknown as { isRootVal: boolean }).isRootVal).toBe(true);
     expect(vault.getRoot().name).toBe('');
   });
 
@@ -93,7 +93,7 @@ describe('MockVault API tests', () => {
 
     // copy folder error (not supported)
     const fakeFolderAsFile = new TFolder();
-    await expect(vault.copy(fakeFolderAsFile as unknown, 'copied_folder')).rejects.toThrow(
+    await expect(vault.copy(fakeFolderAsFile as unknown as TFile, 'copied_folder')).rejects.toThrow(
       'MockVault.copy only supports TFile in this mock.'
     );
 
@@ -164,7 +164,7 @@ describe('MockVault API tests', () => {
     }
 
     // rename invalid type error
-    const fakeObject = { path: 'fake' } as unknown;
+    const fakeObject = { path: 'fake' } as unknown as TFile;
     expect(() => vault.rename(fakeObject, 'renamed')).toThrow('File is not a file or folder');
   });
 

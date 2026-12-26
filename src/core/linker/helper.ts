@@ -5,8 +5,9 @@ import {
   HeadingSubpathResult,
   BlockSubpathResult
 } from 'obsidian';
-import LatexReferencer from 'main';
+import type LatexReferencer from 'main';
 import { LinkSourceContext } from './provider-link-render';
+import { LatexLinkProvider, ResolvedMathLink } from './latex-provider';
 
 /**
  * Render a link label string containing optional `$...$` inline math into `containerEl`.
@@ -42,6 +43,56 @@ export function renderMathLinkContent(source: string, containerEl: HTMLElement):
 }
 
 /**
+ * Resolves both the display text and effective navigation linktext for an equation reference.
+ * For short-form supplement links (`[[#^eq-supp]]`), `resolvedLinktext` points to the
+ * supplement file so clicks and hover previews navigate to the right note.
+ */
+export function resolveMathLink(
+  plugin: LatexReferencer,
+  targetLink: string,
+  sourcePath: string,
+  sourceContent?: string
+): ResolvedMathLink | null {
+  const rawTarget = targetLink.split('|')[0].trim();
+  const { path, subpath } = parseLinktext(rawTarget);
+
+  const targetFile = path
+    ? plugin.app.metadataCache.getFirstLinkpathDest(path, sourcePath)
+    : (plugin.app.vault?.getFileByPath?.(sourcePath) ??
+      plugin.app.metadataCache.getFirstLinkpathDest(path, sourcePath));
+
+  const cache = targetFile ? plugin.app.metadataCache.getFileCache(targetFile) : null;
+  const subpathResult = cache ? resolveSubpath(cache, subpath) : null;
+  const sourceContext: LinkSourceContext = { path: sourcePath, content: sourceContent };
+
+  for (const provider of plugin.internalProviders) {
+    if (provider instanceof LatexLinkProvider) {
+      const detailed = provider.provideDetailed(
+        { path, subpath },
+        targetFile,
+        subpathResult as HeadingSubpathResult | BlockSubpathResult | null,
+        sourceContext
+      );
+      if (detailed) {
+        return detailed;
+      }
+    } else {
+      const provided = provider.provide(
+        { path, subpath },
+        targetFile,
+        subpathResult as HeadingSubpathResult | BlockSubpathResult | null,
+        sourceContext
+      );
+      if (provided) {
+        return { displayText: provided, resolvedLinktext: rawTarget };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
  * Iterates through the internal providers to get the display text for a given link.
  */
 export function getMathLink(
@@ -50,27 +101,6 @@ export function getMathLink(
   sourcePath: string,
   sourceContent?: string
 ): string {
-  const { path, subpath } = parseLinktext(targetLink);
-
-  const targetFile = plugin.app.metadataCache.getFirstLinkpathDest(path, sourcePath);
-  // Note: We don't need the sourceFile for our provider, so we can omit it.
-
-  const cache = targetFile ? plugin.app.metadataCache.getFileCache(targetFile) : null;
-  const subpathResult = cache ? resolveSubpath(cache, subpath) : null;
-  const sourceContext: LinkSourceContext = { path: sourcePath, content: sourceContent };
-
-  for (const provider of plugin.internalProviders) {
-    const provided = provider.provide(
-      { path, subpath },
-      targetFile,
-      subpathResult as HeadingSubpathResult | BlockSubpathResult | null,
-      sourceContext
-    );
-    if (provided) {
-      return provided;
-    }
-  }
-
-  return '';
+  return resolveMathLink(plugin, targetLink, sourcePath, sourceContent)?.displayText ?? '';
 }
 export {};

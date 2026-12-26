@@ -60,6 +60,211 @@ export function offsetToLineCol(
 }
 
 /**
+ * Canonical non-global regex for detecting HTML `<br>` / `&lt;br&gt;` inside LaTeX math.
+ */
+export const MATH_BR_DETECT_REGEX = /<\s*b\s*r\s*\/?\s*>|&lt;\s*b\s*r\s*\/?\s*&gt;/i;
+
+/**
+ * Returns true if `text` contains an HTML `<br>` / `&lt;br&gt;` tag (stateless, safe to call repeatedly).
+ */
+export function hasMathBrTag(text: string): boolean {
+  return Boolean(text) && MATH_BR_DETECT_REGEX.test(text);
+}
+
+/**
+ * Replaces HTML `<br>` / `&lt;br&gt;` tags inside LaTeX math strings with single spaces.
+ */
+export function cleanMathBrTags(mathText: string): string {
+  if (!mathText || !MATH_BR_DETECT_REGEX.test(mathText)) {
+    return mathText;
+  }
+  const replaceRe = new RegExp(MATH_BR_DETECT_REGEX.source, 'gi');
+  return mathText.replace(replaceRe, ' ').replace(/[ \t]{2,}/g, ' ');
+}
+
+/**
+ * Strips unescaped LaTeX `%` comments to end-of-line while preserving escaped `\%`.
+ */
+export function stripLatexComments(text: string): string {
+  let result = '';
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '%' && !isEscapedAt(text, i)) {
+      const nl = text.indexOf('\n', i);
+      if (nl === -1) {
+        break;
+      }
+      result += '\n';
+      i = nl + 1;
+      continue;
+    }
+    result += text[i];
+    i++;
+  }
+  return result;
+}
+
+export interface ParsedManualTag {
+  content: string;
+  isStarred: boolean;
+  isNumericLike: boolean;
+}
+
+export interface TopLevelTagSpan {
+  from: number;
+  to: number;
+  content: string;
+  isStarred: boolean;
+  isNumericLike: boolean;
+}
+
+/**
+ * Single Source of Truth comment-aware, brace-balanced scanner for top-level
+ * `\tag{...}` and `\tag*{...}` commands (`braceDepth === 0`, outside `%` comments).
+ */
+export function findTopLevelTagSpans(mathText: string): TopLevelTagSpan[] {
+  const spans: TopLevelTagSpan[] = [];
+  let braceDepth = 0;
+  let i = 0;
+
+  while (i < mathText.length) {
+    const ch = mathText[i];
+    if (ch === '%' && !isEscapedAt(mathText, i)) {
+      const nl = mathText.indexOf('\n', i);
+      i = nl === -1 ? mathText.length : nl + 1;
+      continue;
+    }
+    if (ch === '{' && !isEscapedAt(mathText, i)) {
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === '}' && !isEscapedAt(mathText, i)) {
+      braceDepth = Math.max(0, braceDepth - 1);
+      i++;
+      continue;
+    }
+    if (
+      braceDepth === 0 &&
+      ch === '\\' &&
+      !isEscapedAt(mathText, i) &&
+      mathText.startsWith('\\tag', i) &&
+      (i + 4 >= mathText.length || !/[a-zA-Z]/.test(mathText[i + 4]))
+    ) {
+      let j = i + 4;
+      let isStarred = false;
+      if (j < mathText.length && mathText[j] === '*') {
+        isStarred = true;
+        j++;
+      }
+      while (j < mathText.length && /[ \t]/.test(mathText[j])) {
+        j++;
+      }
+      if (j < mathText.length && mathText[j] === '{') {
+        let depth = 1;
+        let k = j + 1;
+        while (k < mathText.length && depth > 0) {
+          if (mathText[k] === '%' && !isEscapedAt(mathText, k)) {
+            const nl = mathText.indexOf('\n', k);
+            k = nl === -1 ? mathText.length : nl + 1;
+            continue;
+          }
+          if (mathText[k] === '{' && !isEscapedAt(mathText, k)) depth++;
+          else if (mathText[k] === '}' && !isEscapedAt(mathText, k)) depth--;
+          k++;
+        }
+        if (depth === 0) {
+          const content = mathText.slice(j + 1, k - 1).trim();
+          const isNumericLike =
+            !isStarred && /^[A-Za-z0-9.-]+$/.test(content) && /\d/.test(content);
+          spans.push({ from: i, to: k, content, isStarred, isNumericLike });
+          i = k;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+
+  return spans;
+}
+
+/**
+ * Comment-aware, brace-balanced extractor for the first top-level `\tag{...}` or `\tag*{...}`.
+ * Returns `null` if no top-level tag exists.
+ */
+export function extractManualTag(mathText: string): ParsedManualTag | null {
+  const first = findTopLevelTagSpans(mathText)[0];
+  if (!first) return null;
+  return {
+    content: first.content,
+    isStarred: first.isStarred,
+    isNumericLike: first.isNumericLike
+  };
+}
+
+/**
+ * Strips all unescaped top-level `\tag{...}` (non-starred) commands from a LaTeX math string
+ * for clean ephemeral rendering when displaying dynamic virtual numbers.
+ */
+export function stripTopLevelNonStarredTags(text: string): string {
+  const removable = findTopLevelTagSpans(text).filter(span => !span.isStarred);
+  if (removable.length === 0) return text;
+
+  let result = '';
+  let cursor = 0;
+  for (const span of removable) {
+    result += text.slice(cursor, span.from);
+    cursor = span.to;
+  }
+  result += text.slice(cursor);
+  return result;
+}
+
+/**
+ * Resolves an equation subpath or ID (e.g. `#^eq-abc-1`, `^eq-1`, `eq-step-1`) into
+ * its canonical `{ blockId, subIndex? }`.
+ *
+ * When `knownIds` is supplied, exact ID matches ALWAYS take precedence over splitting
+ * a trailing `-\d+` sub-equation index. Moreover, `eq-1` never truncates to `eq`.
+ */
+export function resolveEquationSubpath(
+  rawSubpath: string,
+  knownIds?: ReadonlySet<string> | ReadonlyMap<string, unknown>
+): { blockId: string; subIndex?: number } | null {
+  if (!rawSubpath) return null;
+  let clean = rawSubpath.split('|')[0].trim();
+  if (clean.startsWith('#')) clean = clean.slice(1);
+  if (clean.startsWith('^')) clean = clean.slice(1);
+  if (!clean) return null;
+
+  if (knownIds?.has(clean)) {
+    return { blockId: clean };
+  }
+
+  if (!clean.startsWith('eq-')) {
+    return null;
+  }
+
+  const subMatch = clean.match(/^(eq-[\w.-]+?)-(\d+)$/);
+  if (subMatch) {
+    const baseId = subMatch[1];
+    const subIndex = Number.parseInt(subMatch[2], 10);
+    if (!Number.isNaN(subIndex)) {
+      if (knownIds) {
+        if (knownIds.has(baseId)) {
+          return { blockId: baseId, subIndex };
+        }
+        return { blockId: clean };
+      }
+      return { blockId: baseId, subIndex };
+    }
+  }
+
+  return { blockId: clean };
+}
+
+/**
  * Extracts an equation ID from a math block's text and optional trailing text.
  */
 export function extractEquationId(
@@ -88,32 +293,74 @@ export function extractEquationId(
 }
 
 /**
- * Comment-aware check for unescaped `\tag{...}` or `\tag*{...}` outside `%` comments.
+ * Comment-aware, brace-balanced check for top-level `\tag{...}` or `\tag*{...}`.
  */
 export function hasNonCommentTag(text: string): boolean {
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === '%' && !isEscapedAt(text, i)) {
-      const nl = text.indexOf('\n', i);
-      i = nl === -1 ? text.length : nl + 1;
-      continue;
-    }
-    if (
-      text[i] === '\\' &&
-      !isEscapedAt(text, i) &&
-      text.startsWith('\\tag', i) &&
-      (i + 4 >= text.length || !/[a-zA-Z]/.test(text[i + 4]))
-    ) {
-      let j = i + 4;
-      if (j < text.length && text[j] === '*') j++;
-      while (j < text.length && /[ \t]/.test(text[j])) j++;
-      if (j < text.length && text[j] === '{') {
-        return true;
+  return findTopLevelTagSpans(text).length > 0;
+}
+
+/**
+ * Masks fenced code blocks (```, ~~~) and inline backtick code spans with spaces
+ * (preserving newlines) so equation wikilink scanners ignore literal code examples.
+ */
+export function stripCodeForLinkScan(markdown: string): string {
+  const lines = markdown.split(/\r?\n/);
+  let activeFenceChar = '';
+  let activeFenceLen = 0;
+
+  const maskedLines = lines.map(line => {
+    const trimmed = stripCalloutPrefix(line).trimStart();
+    if (!activeFenceChar) {
+      const openMatch = trimmed.match(/^(`{3,}|~{3,})/);
+      if (openMatch) {
+        activeFenceChar = openMatch[1][0];
+        activeFenceLen = openMatch[1].length;
+        return ' '.repeat(line.length);
       }
+    } else {
+      const closeRe = new RegExp(`^${activeFenceChar}{${activeFenceLen},}[ \\t]*$`);
+      if (closeRe.test(trimmed)) {
+        activeFenceChar = '';
+        activeFenceLen = 0;
+      }
+      return ' '.repeat(line.length);
     }
-    i++;
-  }
-  return false;
+
+    // Mask inline code spans (`...`, ``...``) on non-fenced lines.
+    if (!line.includes('`')) return line;
+    let out = '';
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === '`' && !isEscapedAt(line, i)) {
+        let tickLen = 1;
+        while (i + tickLen < line.length && line[i + tickLen] === '`') tickLen++;
+        const closer = '`'.repeat(tickLen);
+        let search = i + tickLen;
+        let closeIdx = -1;
+        while (search <= line.length - tickLen) {
+          const idx = line.indexOf(closer, search);
+          if (idx === -1) break;
+          if (line[idx + tickLen] === '`') {
+            search = idx + tickLen;
+            while (search < line.length && line[search] === '`') search++;
+            continue;
+          }
+          closeIdx = idx;
+          break;
+        }
+        if (closeIdx !== -1) {
+          out += ' '.repeat(closeIdx + tickLen - i);
+          i = closeIdx + tickLen;
+          continue;
+        }
+      }
+      out += line[i];
+      i++;
+    }
+    return out;
+  });
+
+  return maskedLines.join('\n');
 }
 
 const HARD_BOUNDARY_LINE_REGEXES: readonly RegExp[] = [
@@ -417,7 +664,7 @@ export const TOP_LEVEL_EQ_ENVS = new Set([
  */
 export function splitMathIntoTopLevelRows(mathText: string): string[] {
   const TOKEN_REGEX =
-    /\\%|%[^\n]*|\\begin\{\s*([a-zA-Z*]+)\s*\}|\\end\{\s*([a-zA-Z*]+)\s*\}|(\\\\(?:\s*\[[^\]]*\])?)/g;
+    /\\%|%[^\n]*|\\begin\{\s*([a-zA-Z*]+)\s*\}|\\end\{\s*([a-zA-Z*]+)\s*\}|(\\\\(?![a-zA-Z])(?:[ \t]*\[[^\]]*\])?)/g;
 
   const envStack: string[] = [];
   const parts: string[] = [];

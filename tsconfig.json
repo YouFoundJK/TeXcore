@@ -8,22 +8,15 @@
     "module": "ESNext",
     "target": "ES2022",
     "allowJs": true,
+    "esModuleInterop": true,
     "noImplicitAny": true,
     "moduleResolution": "node",
     "importHelpers": true,
     "isolatedModules": true,
     "strictNullChecks": true,
     "resolveJsonModule": true,
-    "lib": ["DOM", "ES5", "ES6", "ES7", "ES2021.String", "DOM.Iterable", "es2022"]
+    "lib": ["DOM", "DOM.Iterable", "ES2022"]
   },
-  "include": ["**/*.d.ts", "**/*.ts"],
-  "exclude": [
-    "src/legacy/*.ts",
-    "node_modules",
-    "dist",
-    "build",
-    "main.js",
-    "test_helpers",
-    "__mocks__"
-  ]
+  "include": ["src/**/*.d.ts", "src/**/*.ts"],
+  "exclude": ["node_modules", "dist", "build", "main.js", "test_helpers", "__mocks__"]
 }

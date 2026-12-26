@@ -6,14 +6,19 @@ import {
   findDisplayMathBlocks,
   findTopLevelEndEnvMatch,
   hasNonCommentTag,
-  isLikelyCorruptedMathBlock
+  isLikelyCorruptedMathBlock,
+  resolveEquationSubpath,
+  splitMathIntoTopLevelRows
 } from '../src/utils/parse';
-import { computeSafeTagUpdate } from '../src/core/equations/tag-updater';
+import { computeSafeTagUpdate, stripManagedTags } from '../src/core/equations/tag-updater';
 import { ActiveNoteEquationProvider } from '../src/core/equations/provider-equation';
-import { processActiveNoteEquations } from '../src/core/equations/numbering';
+import {
+  processActiveNoteEquations,
+  processNoteEquationsDetailed
+} from '../src/core/equations/numbering';
 import { NonActiveNoteIO } from '../src/utils/file-io';
 import { insertBlockIdIfNotExist } from '../src/utils/plugin';
-import { formatMathContent } from '../src/features/math-formatter/formatter';
+import { formatMathBlock, formatMathContent } from '../src/features/math-formatter/formatter';
 import { checkAndFixCalloutMath } from '../src/utils/fixer';
 import { DEFAULT_SETTINGS } from '../src/settings/settings';
 import type LatexReferencer from '../src/main';
@@ -292,7 +297,15 @@ describe('Adversarial audit regression tests (C1, C3, H1-H7, M3, M5-M7)', () => 
     if (!(file instanceof TFile)) return;
 
     const cache = builtApp.metadataCache.getFileCache(file)!;
-    cache.sections = [{ type: 'callout', position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 3, col: 4, offset: content.length } } }];
+    cache.sections = [
+      {
+        type: 'callout',
+        position: {
+          start: { line: 0, col: 0, offset: 0 },
+          end: { line: 3, col: 4, offset: content.length }
+        }
+      }
+    ];
 
     const provider = new ActiveNoteEquationProvider(builtApp);
     const eqs = provider.getEquations(file, content);
@@ -308,7 +321,11 @@ describe('Adversarial audit regression tests (C1, C3, H1-H7, M3, M5-M7)', () => 
           lines.slice(0, p.line).reduce((a, l) => a + l.length + 1, 0) + p.ch;
         return currentDoc.slice(toOff(from), toOff(to));
       },
-      replaceRange: (text: string, from: { line: number; ch: number }, to: { line: number; ch: number }) => {
+      replaceRange: (
+        text: string,
+        from: { line: number; ch: number },
+        to: { line: number; ch: number }
+      ) => {
         const lines = currentDoc.split('\n');
         const toOff = (p: { line: number; ch: number }) =>
           lines.slice(0, p.line).reduce((a, l) => a + l.length + 1, 0) + p.ch;
@@ -336,20 +353,26 @@ describe('Adversarial audit regression tests (C1, C3, H1-H7, M3, M5-M7)', () => 
   });
 
   it('C3: stripTagsFromSegment does not inject stray backslash when no space precedes \\tag', () => {
-    const inner = '\n\\begin{align}\na &= 1\\tag{6.1}\\\\\nb &= 2\\tag{6.2}\n\\end{align}\n% id: eq-sub12345\n';
+    const inner =
+      '\n\\begin{align}\na &= 1\\tag{6.1}\\\\\nb &= 2\\tag{6.2}\n\\end{align}\n% id: eq-sub12345\n';
     const updated = computeSafeTagUpdate(inner, { printName: '(7)' });
-    expect(updated).toBe('\n\\begin{align}\na &= 1\\\\\nb &= 2 \\tag{7}\n\\end{align}\n% id: eq-sub12345\n');
+    expect(updated).toBe(
+      '\n\\begin{align}\na &= 1\\\\\nb &= 2 \\tag{7}\n\\end{align}\n% id: eq-sub12345\n'
+    );
   });
 
   it('H1: Mode 2 inserts tag BEFORE trailing \\\\ in align', () => {
     const inner = '\n\\begin{align}\na &= 1 \\\\\n\\end{align}\n% id: eq-trail123\n';
     const updated = computeSafeTagUpdate(inner, { printName: '(1)' });
-    expect(updated).toBe('\n\\begin{align}\na &= 1 \\tag{1} \\\\\n\\end{align}\n% id: eq-trail123\n');
+    expect(updated).toBe(
+      '\n\\begin{align}\na &= 1 \\tag{1} \\\\\n\\end{align}\n% id: eq-trail123\n'
+    );
     expect(computeSafeTagUpdate(updated!, { printName: '(1)' })).toBeNull();
   });
 
   it('H2: Mode 2 places tag inside inner align rather than between \\end{align} and \\end{subequations}', () => {
-    const inner = '\n\\begin{subequations}\n\\begin{align}\na &= 1\n\\end{align}\n\\end{subequations}\n% id: eq-subeq123\n';
+    const inner =
+      '\n\\begin{subequations}\n\\begin{align}\na &= 1\n\\end{align}\n\\end{subequations}\n% id: eq-subeq123\n';
     const updated = computeSafeTagUpdate(inner, { printName: '(2)' });
     expect(updated).toBe(
       '\n\\begin{subequations}\n\\begin{align}\na &= 1 \\tag{2}\n\\end{align}\n\\end{subequations}\n% id: eq-subeq123\n'
@@ -440,5 +463,151 @@ describe('Adversarial audit regression tests (C1, C3, H1-H7, M3, M5-M7)', () => 
   it('M7: checkAndFixCalloutMath handles CRLF accurately', () => {
     const crlf = '> [!note]\r\n> $$\r\nx = 1\r\n> $$';
     expect(checkAndFixCalloutMath(crlf)).toBe('> [!note]\r\n> $$\r\n> x = 1\r\n> $$');
+  });
+
+  it('dynamically renumbers subsequent equations when a middle equation is deleted (without mutating Markdown)', () => {
+    const before = [
+      '$$',
+      'a = 1',
+      '$$ ^eq-aaa',
+      '',
+      '$$',
+      'b = 2',
+      '$$ ^eq-bbb',
+      '',
+      '$$',
+      'c = 3',
+      '$$ ^eq-ccc',
+      '',
+      'See [[#^eq-aaa]], [[#^eq-bbb]], [[#^eq-ccc]].'
+    ].join('\n');
+
+    const afterDeleteMiddle = [
+      '$$',
+      'a = 1',
+      '$$ ^eq-aaa',
+      '',
+      '$$',
+      'c = 3',
+      '$$ ^eq-ccc',
+      '',
+      'See [[#^eq-aaa]], [[#^eq-ccc]].'
+    ].join('\n');
+
+    const appBefore = MockAppBuilder.make().file('dyn.md', new FileBuilder().text(before)).done();
+    const fileBefore = appBefore.vault.getFileByPath('dyn.md') as TFile;
+    const pluginBefore = {
+      app: appBefore,
+      settings: { ...DEFAULT_SETTINGS, numberOnlyReferencedEquations: false }
+    } as unknown as LatexReferencer;
+
+    const resBefore = processNoteEquationsDetailed(pluginBefore, fileBefore, before, '');
+    expect(resBefore.byId.get('eq-aaa')?.$printName).toBe('(1)');
+    expect(resBefore.byId.get('eq-bbb')?.$printName).toBe('(2)');
+    expect(resBefore.byId.get('eq-ccc')?.$printName).toBe('(3)');
+
+    const appAfter = MockAppBuilder.make()
+      .file('dyn.md', new FileBuilder().text(afterDeleteMiddle))
+      .done();
+    const fileAfter = appAfter.vault.getFileByPath('dyn.md') as TFile;
+    const pluginAfter = {
+      app: appAfter,
+      settings: { ...DEFAULT_SETTINGS, numberOnlyReferencedEquations: false }
+    } as unknown as LatexReferencer;
+
+    const resAfter = processNoteEquationsDetailed(pluginAfter, fileAfter, afterDeleteMiddle, '');
+    expect(resAfter.byId.get('eq-aaa')?.$printName).toBe('(1)');
+    expect(resAfter.byId.get('eq-ccc')?.$printName).toBe('(2)');
+  });
+
+  it('numbers unlabelled display equations when numberOnlyReferencedEquations is false', () => {
+    const content = ['$$', 'x = 1', '$$', '', '$$', 'y = 2', '$$'].join('\n');
+    const builtApp = MockAppBuilder.make()
+      .file('unlabelled.md', new FileBuilder().text(content))
+      .done();
+    const file = builtApp.vault.getFileByPath('unlabelled.md') as TFile;
+    const mockPlugin = {
+      app: builtApp,
+      settings: { ...DEFAULT_SETTINGS, numberOnlyReferencedEquations: false }
+    } as unknown as LatexReferencer;
+
+    const detailed = processNoteEquationsDetailed(mockPlugin, file, content, '');
+    expect(detailed.ordered.map(eq => eq.$printName)).toEqual(['(1)', '(2)']);
+  });
+
+  it('respects exact IDs (eq-1, eq-step-1) and never sprays sub-equation tags onto eq-step', () => {
+    const knownIds = new Set(['eq-1', 'eq-step', 'eq-step-1']);
+    expect(resolveEquationSubpath('#^eq-1', knownIds)).toEqual({ blockId: 'eq-1' });
+    expect(resolveEquationSubpath('#^eq-step-1', knownIds)).toEqual({ blockId: 'eq-step-1' });
+    expect(resolveEquationSubpath('#^eq-step-2', knownIds)).toEqual({
+      blockId: 'eq-step',
+      subIndex: 2
+    });
+  });
+
+  it('splitMathIntoTopLevelRows keeps [A, B] = 0 on the next line after \\\\', () => {
+    const rows = splitMathIntoTopLevelRows('x = 1 \\\\\n[A, B] = 0');
+    expect(rows).toEqual(['x = 1 ', '\\\\', '\n[A, B] = 0']);
+  });
+
+  it('preserves user-authored \\tag{Euler} and \\tag*{*} in numbering and stripManagedTags', () => {
+    const content = [
+      '$$',
+      'e^{i\\pi} + 1 = 0 \\tag{Euler}',
+      '$$ ^eq-euler',
+      '',
+      '$$',
+      'a = b \\tag*{*}',
+      '$$ ^eq-star',
+      '',
+      '$$',
+      'c = d \\tag{99}',
+      '$$ ^eq-legacy'
+    ].join('\n');
+
+    const builtApp = MockAppBuilder.make().file('tags.md', new FileBuilder().text(content)).done();
+    const file = builtApp.vault.getFileByPath('tags.md') as TFile;
+    const mockPlugin = {
+      app: builtApp,
+      settings: { ...DEFAULT_SETTINGS, numberOnlyReferencedEquations: false }
+    } as unknown as LatexReferencer;
+
+    const detailed = processNoteEquationsDetailed(mockPlugin, file, content, '');
+    expect(detailed.byId.get('eq-euler')?.$printName).toBe('(Euler)');
+    expect(detailed.byId.get('eq-star')?.$printName).toBe('(*)');
+    expect(detailed.byId.get('eq-legacy')?.$printName).toBe('(1)');
+
+    expect(stripManagedTags('e^{i\\pi} + 1 = 0 \\tag{Euler}')).toBeNull();
+    expect(stripManagedTags('a = b \\tag*{*}')).toBeNull();
+    expect(stripManagedTags('c = d \\tag{99}')).toBe('c = d');
+  });
+
+  it('C3: unreferenced ^eq-test block ID is not counted as its own backlink', () => {
+    const content = ['$$', 'a = b', '$$ ^eq-test'].join('\n');
+    const builtApp = MockAppBuilder.make().file('self.md', new FileBuilder().text(content)).done();
+    const file = builtApp.vault.getFileByPath('self.md') as TFile;
+    const mockPlugin = {
+      app: builtApp,
+      settings: { ...DEFAULT_SETTINGS, numberOnlyReferencedEquations: true }
+    } as unknown as LatexReferencer;
+
+    const detailed = processNoteEquationsDetailed(mockPlugin, file, content, '');
+    expect(detailed.byId.get('eq-test')?.$printName).toBeNull();
+  });
+
+  it('C4: formatMathBlock never comments out \\tag{Euler} after % id: and never duplicates ^2_1\\text{H}', () => {
+    const tagged = '$$\ne^{i\\pi} + 1 = 0\n% id: eq-12345678\n\\tag{Euler}\n$$';
+    const outTagged = formatMathBlock(tagged);
+    expect(outTagged).not.toMatch(/% id: eq-12345678[ \t]*\\tag/);
+    expect(outTagged).toContain('\\tag{Euler}');
+
+    const preSup = '$$\n^2_1\\text{H}\n$$';
+    const outPreSup = formatMathBlock(preSup);
+    expect(outPreSup).toBe('$$\n^2_1\\text{H}\n$$');
+  });
+
+  it('findTopLevelTagSpans / hasNonCommentTag ignores \\tag inside nested braces', () => {
+    expect(hasNonCommentTag('\\text{see \\tag{1}}')).toBe(false);
+    expect(hasNonCommentTag('x = 1 \\tag{1}')).toBe(true);
   });
 });

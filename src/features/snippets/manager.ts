@@ -17,6 +17,7 @@ export class SnippetManager {
           return;
         }
 
+        // Edit the live editor buffer directly so unsaved changes are never overwritten on disk.
         const tagsFrontmatter = '---\ntags:\n  - \naliases:\n  - \n---\n\n';
         editor.replaceRange(tagsFrontmatter, { line: 0, ch: 0 });
         showNotice('Added tags frontmatter.');

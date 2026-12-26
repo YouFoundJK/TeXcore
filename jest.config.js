@@ -11,12 +11,6 @@ module.exports = {
     '\\.css$': '<rootDir>/__mocks__/styleMock.js',
     '\\.md$': '<rootDir>/__mocks__/mdMock.js'
   },
-  collectCoverage: true,
-  collectCoverageFrom: [
-    'test_helpers/**/*.ts',
-    'src/utils/format.ts',
-    'src/utils/parse.ts',
-    'src/utils/general.ts',
-    '!test_helpers/**/*.test.ts'
-  ]
+  collectCoverage: false,
+  collectCoverageFrom: ['src/**/*.ts', '!src/**/*.d.ts']
 };

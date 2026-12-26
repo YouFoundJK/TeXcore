@@ -20,13 +20,11 @@ export class WhatsNewModal extends Modal {
   onOpen() {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.addClass('TeXcore-whats-new-modal');
+    this.setTitle(t('modals.whatsNew.title'));
+    contentEl.addClass('texcore-whats-new-modal');
 
-    // Header
-    const headerRow = contentEl.createDiv('TeXcore-whats-new-header-row');
-    headerRow.createEl('h2', { text: t('modals.whatsNew.title') });
-
-    const seeAllButtonWrap = headerRow.createDiv('TeXcore-whats-new-header-actions');
+    const headerRow = contentEl.createDiv('texcore-whats-new-header-row');
+    const seeAllButtonWrap = headerRow.createDiv('texcore-whats-new-header-actions');
     new ButtonComponent(seeAllButtonWrap)
       .setButtonText(t('modals.whatsNew.openSettings'))
       .onClick(() => {
@@ -38,16 +36,15 @@ export class WhatsNewModal extends Modal {
         }
       });
 
-    // Content container
-    const bodyEl = contentEl.createDiv('TeXcore-whats-new-body');
+    const bodyEl = contentEl.createDiv('texcore-whats-new-body');
     const latestVersion = changelogData[0];
 
-    const versionHeader = bodyEl.createDiv('TeXcore-whats-new-version-header');
+    const versionHeader = bodyEl.createDiv('texcore-whats-new-version-header');
     versionHeader.createEl('h3', {
       text: `Version ${latestVersion.version} (${latestVersion.date})`
     });
 
-    const changeList = bodyEl.createDiv('TeXcore-whats-new-list');
+    const changeList = bodyEl.createDiv('texcore-whats-new-list');
     latestVersion.changes.forEach(change => {
       const colonIndex = change.description.indexOf(':');
       let title: string;
@@ -66,32 +63,29 @@ export class WhatsNewModal extends Modal {
         emoji = '🛠️';
       }
 
-      const itemEl = changeList.createDiv(
-        `full-calendar-change-item full-calendar-change-type-${change.type}`
-      );
+      const itemEl = changeList.createDiv(`texcore-change-item texcore-change-type-${change.type}`);
       itemEl.createDiv({
-        cls: 'full-calendar-change-icon',
+        cls: 'texcore-change-icon',
         text: emoji
       });
-      const contentWrap = itemEl.createDiv('change-content');
+      const contentWrap = itemEl.createDiv('texcore-change-content');
       contentWrap.createDiv({
-        cls: 'full-calendar-change-title',
+        cls: 'texcore-change-title',
         text: title
       });
       contentWrap.createDiv({
-        cls: 'full-calendar-change-description',
+        cls: 'texcore-change-description',
         text: desc
       });
     });
 
-    // Donation Footer
-    const donationFooter = contentEl.createDiv('TeXcore-whats-new-donation-footer');
+    const donationFooter = contentEl.createDiv('texcore-whats-new-donation-footer');
     donationFooter.createEl('p', {
-      text: 'TeXcore is built to bring LaTeX-like equation indexing and referencing workflows to Obsidian. If this plugin provides value to you, please consider supporting the development!',
-      cls: 'TeXcore-whats-new-donation-message'
+      text: 'TeXcore brings LaTeX-like equation indexing and referencing workflows to Obsidian. If this plugin provides value to you, consider supporting development!',
+      cls: 'texcore-whats-new-donation-message'
     });
 
-    const donationActions = donationFooter.createDiv('TeXcore-whats-new-donation-actions');
+    const donationActions = donationFooter.createDiv('texcore-whats-new-donation-actions');
     new ButtonComponent(donationActions)
       .setButtonText(t('modals.whatsNew.supportKofi'))
       .setCta()

@@ -105,7 +105,7 @@ $$
   it('getEqNumberPrefix uses obsitex eqPrefix positionally over default settings', () => {
     const dummyApp = {} as App;
     const dummyFile = new TFile();
-    const settings: Required<PluginSettings> = {
+    const settings = {
       numberOnlyReferencedEquations: false,
       eqNumberPrefix: 'Default-',
       eqNumberSuffix: '',
@@ -113,9 +113,8 @@ $$
       eqNumberStyle: 'arabic',
       eqRefPrefix: '',
       eqRefSuffix: '',
-      defaultCalloutType: 'note',
-      showNoteTitleInLink: true
-    };
+      noteTitleInEquationLink: true
+    } as unknown as Required<PluginSettings>;
 
     const content = 'Eq before\n```obsitex\n- eq-prefix: S\n```\nEq after';
     const obsitexPos = content.indexOf('```obsitex');
@@ -173,7 +172,7 @@ $$
       }
     ];
 
-    const testSettings: Required<PluginSettings> = {
+    const testSettings = {
       numberOnlyReferencedEquations: false,
       eqNumberPrefix: '',
       eqNumberSuffix: '',
@@ -181,9 +180,8 @@ $$
       eqNumberStyle: 'arabic',
       eqRefPrefix: '',
       eqRefSuffix: '',
-      defaultCalloutType: 'note',
-      showNoteTitleInLink: true
-    };
+      noteTitleInEquationLink: true
+    } as unknown as Required<PluginSettings>;
 
     const mockPlugin = {
       app: mockApp,
@@ -243,7 +241,7 @@ $$
       }
     ];
 
-    const testSettings2: Required<PluginSettings> = {
+    const testSettings2 = {
       numberOnlyReferencedEquations: false,
       eqNumberPrefix: '',
       eqNumberSuffix: '',
@@ -251,9 +249,8 @@ $$
       eqNumberStyle: 'arabic',
       eqRefPrefix: '',
       eqRefSuffix: '',
-      defaultCalloutType: 'note',
-      showNoteTitleInLink: true
-    };
+      noteTitleInEquationLink: true
+    } as unknown as Required<PluginSettings>;
 
     const mockPlugin = {
       app: mockApp,
@@ -361,7 +358,7 @@ $$
       getViewData: () => mainContent
     })) as unknown as typeof mockApp.workspace.getActiveViewOfType;
 
-    const testSettings: Required<PluginSettings> = {
+    const testSettings = {
       numberOnlyReferencedEquations: false,
       eqNumberPrefix: '',
       eqNumberSuffix: '',
@@ -369,9 +366,8 @@ $$
       eqNumberStyle: 'arabic',
       eqRefPrefix: '',
       eqRefSuffix: '',
-      defaultCalloutType: 'note',
-      showNoteTitleInLink: false
-    };
+      noteTitleInEquationLink: false
+    } as unknown as Required<PluginSettings>;
 
     const mockPlugin = {
       app: mockApp,
@@ -433,7 +429,7 @@ $$
       getViewData: () => mainContent
     })) as unknown as typeof mockApp.workspace.getActiveViewOfType;
 
-    const testSettings: Required<PluginSettings> = {
+    const testSettings = {
       numberOnlyReferencedEquations: false,
       eqNumberPrefix: '',
       eqNumberSuffix: '',
@@ -441,9 +437,8 @@ $$
       eqNumberStyle: 'arabic',
       eqRefPrefix: '',
       eqRefSuffix: '',
-      defaultCalloutType: 'note',
-      showNoteTitleInLink: false
-    };
+      noteTitleInEquationLink: false
+    } as unknown as Required<PluginSettings>;
 
     const mockPlugin = {
       app: mockApp,

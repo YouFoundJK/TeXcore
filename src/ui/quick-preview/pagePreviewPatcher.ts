@@ -1,10 +1,11 @@
 import { MarkdownView, TFile, parseLinktext } from 'obsidian';
 import { around } from 'monkey-around';
-import LatexReferencer from '../../main';
+import type LatexReferencer from '../../main';
 import { processActiveNoteEquations } from '../../core/equations/numbering';
+import { findEquationInSupplements } from '../../core/equations/supplement-resolver';
+import { getLiveOrCachedFileText } from '../../core/vault-cache';
 import { EquationBlock } from '../../types';
-import { getSyncFileContent } from '../../utils/obsidian';
-import { parseObsitexConfig } from '../../utils/obsitex';
+import { resolveEquationSubpath } from '../../utils/parse';
 
 /**
  * Patch Obsidian's core page-preview plugin to support equation reference links (#^eq-...)
@@ -43,70 +44,55 @@ export function setupPagePreviewPatcher(plugin: LatexReferencer): void {
         state: Record<string, unknown>
       ) {
         const { path, subpath } = parseLinktext(linktext);
-        const cleanSubpath = subpath
-          ? subpath.startsWith('#')
-            ? subpath.substring(1)
-            : subpath
-          : '';
+        const preliminary = subpath ? resolveEquationSubpath(subpath) : null;
 
-        if (cleanSubpath && cleanSubpath.startsWith('^eq-')) {
-          const subpathText = cleanSubpath.substring(1); // Remove '^', leaving 'eq-...'
-          const subIndexMatch = subpathText.match(/-(\d+)$/);
-          let blockId = subpathText;
-
-          if (subIndexMatch) {
-            blockId = subpathText.substring(0, subIndexMatch.index);
-          }
-
+        if (preliminary) {
           const sourceFile = app.vault.getFileByPath(sourcePath) ?? app.workspace.getActiveFile();
-
           const targetFile = path
             ? app.metadataCache.getFirstLinkpathDest(path, sourcePath)
             : sourceFile;
 
           const activeView = app.workspace.getActiveViewOfType(MarkdownView);
-          const activeContent =
-            typeof activeView?.getViewData === 'function' ? activeView.getViewData() : null;
+          const sourceContent = sourceFile
+            ? (getLiveOrCachedFileText(plugin, sourceFile) ??
+              (activeView?.file?.path === sourceFile.path &&
+              typeof activeView?.getViewData === 'function'
+                ? activeView.getViewData()
+                : null))
+            : null;
 
-          const processAndGetEquation = (f: TFile, content: string): EquationBlock | undefined => {
-            const equations = processActiveNoteEquations(
-              plugin,
-              f,
-              content,
-              activeContent ?? undefined
-            );
-            return equations.get(blockId);
-          };
-
-          let targetEquation: EquationBlock | undefined = undefined;
+          let targetEquation: EquationBlock | undefined;
           let effectiveTargetFile: TFile | null = targetFile instanceof TFile ? targetFile : null;
 
           if (targetFile instanceof TFile) {
-            if (activeView && activeView.file?.path === targetFile.path && activeContent !== null) {
-              targetEquation = processAndGetEquation(targetFile, activeContent);
-            } else {
-              const cachedContent = getSyncFileContent(app, targetFile);
-              if (cachedContent) {
-                targetEquation = processAndGetEquation(targetFile, cachedContent);
+            const targetContent =
+              targetFile.path === sourceFile?.path && sourceContent !== null
+                ? sourceContent
+                : getLiveOrCachedFileText(plugin, targetFile);
+
+            if (targetContent !== null) {
+              const equations = processActiveNoteEquations(
+                plugin,
+                targetFile,
+                targetContent,
+                sourceContent ?? undefined
+              );
+              const resolved = resolveEquationSubpath(subpath, equations);
+              if (resolved) {
+                targetEquation = equations.get(resolved.blockId);
               }
             }
 
-            // Fallback: If blockId is not found in targetFile (e.g. local link [[#^eq-...]]), search active note's supplements!
-            if (!targetEquation && activeContent) {
-              const obsitexConfig = parseObsitexConfig(activeContent);
-              if (obsitexConfig.supplements) {
-                for (const suppKey of Object.keys(obsitexConfig.supplements)) {
-                  const suppFile = app.metadataCache.getFirstLinkpathDest(suppKey, sourcePath);
-                  if (!suppFile) continue;
-                  const suppContent = getSyncFileContent(app, suppFile);
-                  if (!suppContent) continue;
-                  const foundEq = processAndGetEquation(suppFile, suppContent);
-                  if (foundEq) {
-                    targetEquation = foundEq;
-                    effectiveTargetFile = suppFile;
-                    break;
-                  }
-                }
+            if (!targetEquation && sourceFile && sourceContent !== null) {
+              const suppMatch = findEquationInSupplements(
+                plugin,
+                sourceFile,
+                sourceContent,
+                subpath
+              );
+              if (suppMatch) {
+                targetEquation = suppMatch.equation;
+                effectiveTargetFile = suppMatch.file;
               }
             }
           }
@@ -114,13 +100,11 @@ export function setupPagePreviewPatcher(plugin: LatexReferencer): void {
           if (targetEquation && effectiveTargetFile) {
             const line = targetEquation.$position.start;
             const newState = { ...state, scroll: line };
-            const effectiveLinktext = effectiveTargetFile.path;
-
             return oldFunc.call(
               this,
               hoverParent,
               targetEl,
-              effectiveLinktext,
+              effectiveTargetFile.path,
               sourcePath,
               newState
             );

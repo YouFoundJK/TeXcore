@@ -11,6 +11,8 @@ import {
 export interface TagUpdateOptions {
   printName: string | null;
   subIndices?: Set<number>;
+  /** When true and printName is null, cleanly strip managed non-starred top-level tags. */
+  removeWhenNull?: boolean;
 }
 
 interface TextRange {
@@ -34,7 +36,7 @@ interface LatexStructure {
 }
 
 const STICKY_ENV_RE = /\\(begin|end)\{\s*([a-zA-Z*]+)\s*\}/y;
-const STICKY_LINEBREAK_RE = /\\\\(?:\s*\[[^\]]*\])?/y;
+const STICKY_LINEBREAK_RE = /\\\\(?![a-zA-Z])(?:[ \t]*\[[^\]]*\])?/y;
 const STICKY_END_ENV_RE = /\\end\{\s*([a-zA-Z*]+)\s*\}/y;
 
 function scanLatexStructure(text: string): LatexStructure {
@@ -49,7 +51,6 @@ function scanLatexStructure(text: string): LatexStructure {
   while (i < text.length) {
     const ch = text[i];
 
-    // LaTeX comment (unescaped %)
     if (ch === '%' && !isEscapedAt(text, i)) {
       const nl = text.indexOf('\n', i);
       const end = nl === -1 ? text.length : nl;
@@ -70,7 +71,6 @@ function scanLatexStructure(text: string): LatexStructure {
       continue;
     }
 
-    // Check for \tag{...} or \tag*{...}
     if (
       ch === '\\' &&
       !isEscapedAt(text, i) &&
@@ -126,7 +126,6 @@ function scanLatexStructure(text: string): LatexStructure {
       }
     }
 
-    // Check for \begin{env} and \end{env} for top-level equation environments
     if (ch === '\\' && !isEscapedAt(text, i)) {
       STICKY_ENV_RE.lastIndex = i;
       const envMatch = STICKY_ENV_RE.exec(text);
@@ -176,12 +175,22 @@ function isNonTaggableMathLine(trimmedMathWithoutCallout: string): boolean {
   return false;
 }
 
-/**
- * Finds the offset right after the last non-whitespace, non-comment,
- * non-callout-prefix math character in `segment`.
- * Skips lines that are only `\begin{...}` or end with `\notag`/`\nonumber`.
- * Returns -1 if `segment` contains no taggable math content.
- */
+function isValidTagBeforeContext(text: string, tagFrom: number): boolean {
+  const lineStart = text.lastIndexOf('\n', tagFrom - 1) + 1;
+  const beforeOnLine = stripCalloutPrefix(text.slice(lineStart, tagFrom)).trim();
+  if (isNonTaggableMathLine(beforeOnLine)) {
+    return false;
+  }
+  if (/(\\\\(?:[ \t]*\[[^\]]*\])?|\\tag\*?\{[^{}]*\})$/.test(beforeOnLine)) {
+    return false;
+  }
+  const endBeforeMatch = beforeOnLine.match(/\\end\{\s*([a-zA-Z*]+)\s*\}$/);
+  if (endBeforeMatch && TOP_LEVEL_EQ_ENVS.has(endBeforeMatch[1])) {
+    return false;
+  }
+  return true;
+}
+
 function findLastMathContentEnd(segment: string, commentRanges: TextRange[]): number {
   let lineEnd = segment.length;
 
@@ -212,16 +221,12 @@ function findLastMathContentEnd(segment: string, commentRanges: TextRange[]): nu
   return -1;
 }
 
-/**
- * Strips trailing top-level `\\` or `\\[...]` at the end of `scope` so Mode 2
- * never inserts a `\tag{...}` onto a phantom empty trailing row before `\end{align}`.
- */
 function stripTrailingLineBreakFromScope(scope: string, commentRanges: TextRange[]): string {
   const endOffset = findLastMathContentEnd(scope, commentRanges);
   if (endOffset === -1) return scope;
   const lineStart = scope.lastIndexOf('\n', endOffset - 1) + 1;
   const lineUpToEnd = scope.slice(lineStart, endOffset);
-  const trailingBreakMatch = lineUpToEnd.match(/(\\\\(?:\s*\[[^\]]*\])?)$/);
+  const trailingBreakMatch = lineUpToEnd.match(/(\\\\(?:[ \t]*\[[^\]]*\])?)$/);
   if (trailingBreakMatch && trailingBreakMatch.index !== undefined) {
     const breakPos = lineStart + trailingBreakMatch.index;
     if (!isEscapedAt(scope, breakPos)) {
@@ -380,7 +385,8 @@ function computeCandidateTagUpdate(blockContent: string, options: TagUpdateOptio
         rowTags.length === 1 &&
         rowTags[0].braceDepth === 0 &&
         rowTags[0].content === expectedTagContent &&
-        isTagAtTerminalPosition(row, rowTags[0])
+        isTagAtTerminalPosition(row, rowTags[0]) &&
+        isValidTagBeforeContext(row, rowTags[0].from)
       ) {
         continue;
       }
@@ -389,7 +395,8 @@ function computeCandidateTagUpdate(blockContent: string, options: TagUpdateOptio
       if (
         rowTags.length === 1 &&
         rowTags[0].braceDepth === 0 &&
-        isTagAtTerminalPosition(row, rowTags[0])
+        isTagAtTerminalPosition(row, rowTags[0]) &&
+        isValidTagBeforeContext(row, rowTags[0].from)
       ) {
         newParts[i] = row.slice(0, rowTags[0].from) + expectedTag + row.slice(rowTags[0].to);
       } else {
@@ -415,11 +422,14 @@ function computeCandidateTagUpdate(blockContent: string, options: TagUpdateOptio
   const expectedTagStr = `\\tag{${requiredTagContent}}`;
   const { tags } = structure;
 
+  // Fast-path in-place replacement ONLY if the tag also passes placement context validation.
+  // Standalone `\tag{N}` lines or tags placed after `\\` fall through to clean relocation!
   if (
     tags.length === 1 &&
     tags[0].braceDepth === 0 &&
     !tags[0].isStarred &&
-    isTagAtTerminalPosition(blockContent, tags[0])
+    isTagAtTerminalPosition(blockContent, tags[0]) &&
+    isValidTagBeforeContext(blockContent, tags[0].from)
   ) {
     if (tags[0].content === requiredTagContent) {
       return null;
@@ -441,16 +451,53 @@ function computeCandidateTagUpdate(blockContent: string, options: TagUpdateOptio
 }
 
 /**
+ * Cleanly removes all non-starred top-level `\tag{...}` commands from a math block
+ * (preserving comments, IDs, and line count). Used only by explicit user command
+ * or `computeSafeTagUpdate(..., { printName: null, removeWhenNull: true })`.
+ */
+export function stripManagedTags(blockContent: string): string | null {
+  if (!blockContent || blockContent.trim() === '') return null;
+  if (isLikelyCorruptedMathBlock(blockContent)) return null;
+
+  const structure = scanLatexStructure(blockContent);
+  if (structure.hasMalformedTag || structure.hasUnbalancedTopLevelEnv) {
+    return null;
+  }
+
+  // Only strip auto-managed numeric-like tags (e.g. \tag{1}, \tag{1.2}, \tag{A.1});
+  // preserve user-authored \tag*{...} and non-numeric tags like \tag{Euler}.
+  const removable = structure.tags.filter(
+    t =>
+      t.braceDepth === 0 &&
+      !t.isStarred &&
+      /^[A-Za-z0-9.-]+$/.test(t.content.trim()) &&
+      /\d/.test(t.content)
+  );
+  if (removable.length === 0) return null;
+
+  const candidate = stripTagsFromSegment(blockContent, removable);
+  if (candidate === blockContent) return null;
+
+  const oldIds = extractIdTokens(blockContent);
+  const newIds = extractIdTokens(candidate);
+  if (oldIds.length !== newIds.length || oldIds.some((id, idx) => id !== newIds[idx])) {
+    return null;
+  }
+
+  return candidate;
+}
+
+/**
  * Computes a safe, idempotent tag update for the inner content of a $$...$$ block
- * (excluding outer $$ delimiters). Returns `null` if no update is needed or if any
- * pre-condition or Heavy Gate post-validation invariant fails.
+ * (excluding outer $$ delimiters). Used purely for ephemeral virtual DOM rendering
+ * of sub-equations and explicit user-triggered cleanup commands.
  */
 export function computeSafeTagUpdate(
   blockContent: string,
   options: TagUpdateOptions
 ): string | null {
   if (!options.printName) {
-    return null;
+    return options.removeWhenNull ? stripManagedTags(blockContent) : null;
   }
 
   const candidate = computeCandidateTagUpdate(blockContent, options);
@@ -498,16 +545,7 @@ export function computeSafeTagUpdate(
     if (!isTagAtTerminalPosition(candidate, tag)) {
       return null;
     }
-    const lineStart = candidate.lastIndexOf('\n', tag.from - 1) + 1;
-    const beforeOnLine = stripCalloutPrefix(candidate.slice(lineStart, tag.from)).trim();
-    if (isNonTaggableMathLine(beforeOnLine)) {
-      return null;
-    }
-    if (/(\\\\(?:\s*\[[^\]]*\])?|\\tag\*?\{[^{}]*\})$/.test(beforeOnLine)) {
-      return null;
-    }
-    const endBeforeMatch = beforeOnLine.match(/\\end\{\s*([a-zA-Z*]+)\s*\}$/);
-    if (endBeforeMatch && TOP_LEVEL_EQ_ENVS.has(endBeforeMatch[1])) {
+    if (!isValidTagBeforeContext(candidate, tag.from)) {
       return null;
     }
   }

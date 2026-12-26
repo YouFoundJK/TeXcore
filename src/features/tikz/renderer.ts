@@ -1,39 +1,58 @@
+import { normalizePath } from 'obsidian';
 import { showNotice } from 'utils/obsidian';
-import LatexReferencer from '../../main';
+import { getAllWorkspaceWindows } from 'utils/cm-utils';
+import type LatexReferencer from '../../main';
 import { TikzJaxLoader } from './tikzjax/loader';
+
+const BLACK_VALUES = new Set([
+  'black',
+  '#000',
+  '#000000',
+  'rgb(0,0,0)',
+  'rgb(0, 0, 0)',
+  'rgb(0%,0%,0%)',
+  'rgb(0%, 0%, 0%)'
+]);
 
 export class TikzRenderer {
   private loader: TikzJaxLoader;
-  private tikzjaxCss: string = '';
-  public isLoaded: boolean = false;
+  private tikzjaxCss = '';
+  public isLoaded = false;
 
   private renderCache = new Map<string, SVGElement>();
+  private hooksRegistered = false;
 
   constructor(public plugin: LatexReferencer) {
     this.loader = new TikzJaxLoader(this.plugin);
   }
 
-  public clearCache() {
+  public clearCache(): void {
     this.renderCache.clear();
   }
 
-  async onLoad() {
+  async onLoad(): Promise<void> {
     if (!this.plugin.settings.enableTikzjax) {
       return;
     }
 
     try {
-      // Inject styling for main window and pop-outs
-      this.plugin.app.workspace.onLayoutReady(() => {
+      if (!this.hooksRegistered) {
+        this.hooksRegistered = true;
+        this.plugin.app.workspace.onLayoutReady(() => {
+          this.injectCssAllWindows();
+          this.plugin.registerEvent(
+            this.plugin.app.workspace.on('window-open', (_win, winObj) => {
+              if (this.isLoaded) {
+                this.injectCss(winObj.document);
+              }
+            })
+          );
+        });
+        this.registerCodeBlockProcessor();
+      } else {
         this.injectCssAllWindows();
-        this.plugin.registerEvent(
-          this.plugin.app.workspace.on('window-open', (win, window) => {
-            this.injectCss(window.document);
-          })
-        );
-      });
+      }
 
-      this.registerCodeBlockProcessor();
       this.isLoaded = true;
     } catch (error) {
       console.error('Latex Referencer: Failed to initialize TikZJax rendering', error);
@@ -41,9 +60,11 @@ export class TikzRenderer {
     }
   }
 
-  onUnload() {
-    if (!this.isLoaded) return;
+  onUnload(): void {
+    this.loader.dispose();
+    this.renderCache.clear();
     this.removeCssAllWindows();
+    this.isLoaded = false;
   }
 
   public async render(source: string): Promise<SVGElement> {
@@ -54,12 +75,11 @@ export class TikzRenderer {
       return cached.cloneNode(true) as SVGElement;
     }
 
-    // Lazy-load tikzjax.css if not loaded yet
     if (!this.tikzjaxCss) {
       const adapter = this.plugin.app.vault.adapter;
       const pluginDir = this.plugin.manifest.dir;
       if (pluginDir) {
-        const cssPath = `${pluginDir}/tikzjax-assets/tikzjax.css`;
+        const cssPath = normalizePath(`${pluginDir}/tikzjax-assets/tikzjax.css`);
         if (await adapter.exists(cssPath)) {
           this.tikzjaxCss = await adapter.read(cssPath);
         } else {
@@ -78,7 +98,6 @@ export class TikzRenderer {
     const svg = await this.loader.render(code);
     this.postProcessSvg(svg);
 
-    // Evict oldest entries if cache exceeds capacity
     if (this.renderCache.size >= 50) {
       const oldestKey = this.renderCache.keys().next().value;
       if (oldestKey) {
@@ -86,164 +105,91 @@ export class TikzRenderer {
       }
     }
 
-    // Save cloned SVG element to cache
     this.renderCache.set(code, svg.cloneNode(true) as SVGElement);
-
     return svg;
   }
 
-  private injectCss(doc: Document) {
+  private injectCss(doc: Document): void {
     if (doc.getElementById('tikzjax-css')) return;
-
-    // Inject core TikZJax styles (math glyph font-faces)
     if (this.tikzjaxCss) {
       const style = doc.createElement('style');
       style.id = 'tikzjax-css';
       style.textContent = this.tikzjaxCss;
       doc.head.appendChild(style);
     }
-
-    // Inject note theme integration styles
-    if (!doc.getElementById('tikzjax-custom-styles')) {
-      const customStyle = doc.createElement('style');
-      customStyle.id = 'tikzjax-custom-styles';
-      customStyle.textContent = `
-        .block-language-tikz {
-          display: flex;
-          justify-content: center;
-          align-items: center;
-          padding: 0.1em 0.2em;
-          margin: 0.1em 0;
-          overflow-x: auto;
-          overflow-y: visible;
-          background-color: transparent;
-        }
-        .block-language-tikz svg {
-          max-width: 100%;
-          height: auto;
-          margin: 0;
-          overflow: visible;
-          color: var(--text-normal);
-        }
-        .block-language-tikz .tikzjax-error {
-          color: var(--text-error);
-          font-family: var(--font-monospace);
-          font-size: 0.9em;
-          padding: 1rem;
-        }
-      `;
-      doc.head.appendChild(customStyle);
-    }
   }
 
-  private removeCss(doc: Document) {
+  private removeCss(doc: Document): void {
     doc.getElementById('tikzjax-css')?.remove();
-    doc.getElementById('tikzjax-custom-styles')?.remove();
   }
 
-  private injectCssAllWindows() {
-    for (const win of this.getAllWindows()) {
+  private injectCssAllWindows(): void {
+    for (const win of getAllWorkspaceWindows(this.plugin.app)) {
       this.injectCss(win.document);
     }
   }
 
-  private removeCssAllWindows() {
-    for (const win of this.getAllWindows()) {
+  private removeCssAllWindows(): void {
+    for (const win of getAllWorkspaceWindows(this.plugin.app)) {
       this.removeCss(win.document);
     }
   }
 
-  private getAllWindows(): Window[] {
-    const windows: Window[] = [];
-    if (typeof window !== 'undefined') {
-      windows.push(window);
-    }
-
-    // Retrieve floating pop-out windows
-    const workspace = this.plugin.app.workspace as unknown as {
-      floatingSplit?: {
-        children: {
-          view?: {
-            containerEl?: {
-              win?: Window;
-            };
-          };
-        }[];
-      };
-    };
-    const floatingSplit = workspace.floatingSplit;
-    if (floatingSplit && floatingSplit.children) {
-      for (const child of floatingSplit.children) {
-        const win = child.view?.containerEl?.win;
-        if (win && !windows.includes(win)) {
-          windows.push(win);
-        }
-      }
-    }
-    return windows;
-  }
-
-  private postProcessSvg(svg: SVGElement) {
+  private postProcessSvg(svg: SVGElement): void {
     if (!this.plugin.settings.invertColorsInDarkMode) return;
 
-    // Ensure text and lines adapt cleanly to light/dark themes
-    const elements = svg.querySelectorAll('[stroke], [fill]');
+    const elements = svg.querySelectorAll('[stroke], [fill], text');
     elements.forEach(el => {
-      const stroke = el.getAttribute('stroke');
-      if (stroke === 'black' || stroke === '#000' || stroke === '#000000') {
+      const stroke = el.getAttribute('stroke')?.trim().toLowerCase();
+      if (stroke && BLACK_VALUES.has(stroke)) {
         el.setAttribute('stroke', 'currentColor');
       }
 
-      const fill = el.getAttribute('fill');
-      if (fill === 'black' || fill === '#000' || fill === '#000000') {
+      const fill = el.getAttribute('fill')?.trim().toLowerCase();
+      if (fill && BLACK_VALUES.has(fill)) {
+        el.setAttribute('fill', 'currentColor');
+      } else if (el.tagName.toLowerCase() === 'text' && !fill) {
         el.setAttribute('fill', 'currentColor');
       }
     });
   }
 
   private tidyTikzSource(tikzSource: string): string {
-    // Remove non-breaking space characters which cause parsing errors
-    tikzSource = tikzSource.replaceAll('&nbsp;', '');
+    const normalized = tikzSource.replaceAll('&nbsp;', '');
+    const lines = normalized.split(/\r?\n/).map(line => line.trim());
+    let cleaned = lines.join('\n').trim();
 
-    let lines = tikzSource.split('\n');
-    // Trim whitespace and remove empty lines
-    lines = lines.map(line => line.trim()).filter(line => line);
-
-    let cleaned = lines.join('\n');
-    const needsArrowsMeta =
+    if (
       (cleaned.includes('Triangle') ||
         cleaned.includes('stealth') ||
         cleaned.includes('-{') ||
         cleaned.includes('}->')) &&
-      !cleaned.includes('arrows.meta');
-
-    if (needsArrowsMeta) {
+      !cleaned.includes('arrows.meta')
+    ) {
       cleaned = `\\usetikzlibrary{arrows.meta}\n${cleaned}`;
     }
 
-    const needsPathreplacing =
+    if (
       (cleaned.includes('brace') || cleaned.includes('decorations.pathreplacing')) &&
-      !cleaned.includes('decorations.pathreplacing');
-
-    if (needsPathreplacing) {
+      !cleaned.includes('decorations.pathreplacing')
+    ) {
       cleaned = `\\usetikzlibrary{decorations.pathreplacing}\n${cleaned}`;
     }
 
-    const needsDecorations =
+    if (
       (cleaned.includes('crosses') ||
         cleaned.includes('decorate') ||
         cleaned.includes('decorations.pathmorphing') ||
         cleaned.includes('decorations.shapes')) &&
-      !cleaned.includes('decorations.pathmorphing');
-
-    if (needsDecorations) {
+      !cleaned.includes('decorations.pathmorphing')
+    ) {
       cleaned = `\\usetikzlibrary{decorations.pathmorphing,decorations.shapes}\n${cleaned}`;
     }
 
     return cleaned;
   }
 
-  private registerCodeBlockProcessor() {
+  private registerCodeBlockProcessor(): void {
     this.plugin.registerMarkdownCodeBlockProcessor('tikz', (source, el, ctx) => {
       el.empty();
 
@@ -255,7 +201,7 @@ export class TikzRenderer {
       }
 
       const container = el.createDiv({ cls: 'block-language-tikz' });
-      container.createEl('div', { text: 'Rendering TikZ diagram...' });
+      container.createDiv({ text: 'Rendering TikZ diagram...' });
 
       const promise = this.render(source)
         .then(svg => {
@@ -266,7 +212,7 @@ export class TikzRenderer {
           container.empty();
           const errorEl = container.createDiv({ cls: 'tikzjax-error' });
           const msg = err instanceof Error ? err.message : String(err);
-          errorEl.textContent = `TikZJax Error: ${msg}`;
+          errorEl.textContent = `TikZJax error: ${msg}`;
         });
 
       const postCtx = ctx as typeof ctx & { promises?: Promise<unknown>[] };

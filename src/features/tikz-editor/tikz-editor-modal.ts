@@ -1,4 +1,4 @@
-import { App, Modal } from 'obsidian';
+import { App, Modal, setIcon } from 'obsidian';
 import LatexReferencer from 'main';
 import { AssetsManager } from './assets-manager';
 import {
@@ -26,7 +26,7 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     bold: false,
     italic: false,
     math: false,
-    color: '#f8e7ad',
+    color: '',
     fontSize: 12,
     thickness: 1.0
   };
@@ -40,6 +40,9 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   private snapToGrid = true;
   private halfGrid = true;
   private pictureOptions = '';
+  private preambleLines: string[] = [];
+  private passthroughStatements: string[] = [];
+  private boundDoc: Document | null = null;
   private zoom = 1.0;
   private panX = 0;
   private panY = 0;
@@ -157,8 +160,27 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     const w = this.canvasContainerEl?.clientWidth || 800;
     const h = this.canvasContainerEl?.clientHeight || 600;
     this.zoom = 1.0;
-    this.panX = Math.round(w / 2 - (this.ORIGIN_X + 2.5 * this.PX_PER_UNIT) * this.zoom);
-    this.panY = Math.round(h / 2 - (this.ORIGIN_Y - 0.5 * this.PX_PER_UNIT) * this.zoom);
+
+    if (this.elements.length > 0) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const el of this.elements) {
+        minX = Math.min(minX, el.x, el.x2 ?? el.x);
+        minY = Math.min(minY, el.y, el.y2 ?? el.y);
+        maxX = Math.max(maxX, el.x, el.x2 ?? el.x);
+        maxY = Math.max(maxY, el.y, el.y2 ?? el.y);
+      }
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      this.panX = Math.round(w / 2 - cx * this.zoom);
+      this.panY = Math.round(h / 2 - cy * this.zoom);
+    } else {
+      this.panX = Math.round(w / 2 - (this.ORIGIN_X + 2.5 * this.PX_PER_UNIT) * this.zoom);
+      this.panY = Math.round(h / 2 - (this.ORIGIN_Y - 0.5 * this.PX_PER_UNIT) * this.zoom);
+    }
+
     const zoomLabel = this.contentEl?.querySelector('.zoom-label');
     if (zoomLabel) {
       zoomLabel.textContent = '100%';
@@ -428,22 +450,23 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   }
 
   generateTikzSource(): string {
-    return this.codec.generate(this.elements, this.pictureOptions);
+    return this.codec.generate(
+      this.elements,
+      this.pictureOptions,
+      this.passthroughStatements,
+      this.preambleLines
+    );
   }
 
   handleCopyCode() {
     void navigator.clipboard.writeText(this.generateTikzSource());
-    showNotice('TikZ code copied to clipboard!');
+    showNotice('TikZ code copied to clipboard.');
   }
 
   handleInsertCode() {
     if (this.onSaveCallback) {
-      let code: string;
-      if (this.activeTab === 'code' && this.codeDirty) {
-        code = this.editableCode;
-      } else {
-        code = this.generateTikzSource();
-      }
+      // Never silently discard manual Code tab edits even if user switched back to Edit tab.
+      const code = this.codeDirty ? this.editableCode : this.generateTikzSource();
       this.onSaveCallback(code);
     }
     this.close();
@@ -527,15 +550,28 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   }
 
   switchTab(tab: 'edit' | 'code') {
+    if (this.activeTab === 'code' && tab === 'edit' && this.codeDirty) {
+      try {
+        const parsed = this.codec.parse(this.editableCode);
+        this.elements = parsed.elements;
+        this.pictureOptions = parsed.pictureOptions;
+        this.preambleLines = parsed.preambleLines ?? [];
+        this.passthroughStatements = parsed.passthroughStatements ?? [];
+        this.codeDirty = false;
+        this.saveHistoryState();
+        this.renderCanvas();
+      } catch (err) {
+        console.error('[TikzEditorModal] Failed to parse edited TikZ code:', err);
+        showNotice('Could not parse TikZ code changes; keeping previous canvas state.');
+      }
+    }
     this.activeTab = tab;
     if (tab === 'code' && !this.codeDirty) {
-      if (!this.editableCode || this.historyManager.canUndo()) {
-        try {
-          this.editableCode = this.generateTikzSource();
-        } catch (err) {
-          console.error('[TikzEditorModal] Error generating TikZ code:', err);
-          this.editableCode = `% Error generating TikZ code: ${err instanceof Error ? err.message : String(err)}`;
-        }
+      try {
+        this.editableCode = this.generateTikzSource();
+      } catch (err) {
+        console.error('[TikzEditorModal] Error generating TikZ code:', err);
+        this.editableCode = `% Error generating TikZ code: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
     this.renderRightSidebar();
@@ -567,6 +603,18 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      if (this.activeTemplate || this.activeTool !== 'select') {
+        this.activeTemplate = null;
+        this.activeTool = 'select';
+        this.leftSidebar.updateToolbarClasses();
+        this.renderLeftSidebar();
+        this.renderCanvas();
+        return;
+      }
+      if (this.selectedVertices.length > 0) {
+        this.handleSelectVertices([]);
+        return;
+      }
       this.close();
       return;
     }
@@ -590,13 +638,50 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       return;
     }
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    const mod = e.ctrlKey || e.metaKey;
+    const keyLower = e.key.toLowerCase();
+
+    if (mod && keyLower === 's') {
+      e.preventDefault();
+      this.handleInsertCode();
+      return;
+    }
+
+    if (mod && (keyLower === 'y' || (keyLower === 'z' && e.shiftKey))) {
+      e.preventDefault();
+      this.handleRedo();
+      return;
+    }
+
+    if (mod && keyLower === 'z') {
       e.preventDefault();
       this.handleUndo();
       return;
     }
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    if (mod && (e.key === '=' || e.key === '+')) {
+      e.preventDefault();
+      this.setZoom(Math.min(this.zoom + 0.1, 3.0));
+      const zoomLabel = this.contentEl?.querySelector('.zoom-label');
+      if (zoomLabel) zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
+      return;
+    }
+
+    if (mod && e.key === '-') {
+      e.preventDefault();
+      this.setZoom(Math.max(this.zoom - 0.1, 0.3));
+      const zoomLabel = this.contentEl?.querySelector('.zoom-label');
+      if (zoomLabel) zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
+      return;
+    }
+
+    if (mod && e.key === '0') {
+      e.preventDefault();
+      this.resetView();
+      return;
+    }
+
+    if (mod && keyLower === 'a') {
       e.preventDefault();
       const allVertices: SelectedVertex[] = [];
       this.elements.forEach(elem => {
@@ -608,12 +693,6 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
         }
       });
       this.handleSelectVertices(allVertices);
-      return;
-    }
-
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      this.handleSelectVertices([]);
       return;
     }
 
@@ -657,6 +736,7 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
         });
 
         this.setElements(updated);
+        this.codeDirty = false;
         this.renderCanvas();
         this.saveHistoryState();
       }
@@ -698,6 +778,10 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
         this.duplicateElements(selectedElements);
         showNotice(`Duplicated ${selectedElements.length} component(s)`);
       }
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey) {
       return;
     }
 
@@ -746,13 +830,13 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
   // Modal Lifecycles
   onOpen() {
     this.plugin.isTikzEditorOpen = true;
-    this.plugin.updateEditorExtensions();
 
     const removeOverlays = (doc: Document) => {
       doc.querySelectorAll('.tikz-live-preview-overlay').forEach(el => el.remove());
     };
-    removeOverlays(activeDocument);
-    if (this.app.workspace.containerEl && this.app.workspace.containerEl.ownerDocument) {
+    const modalDoc = this.modalEl.ownerDocument;
+    removeOverlays(modalDoc);
+    if (this.app.workspace.containerEl?.ownerDocument) {
       removeOverlays(this.app.workspace.containerEl.ownerDocument);
     }
 
@@ -769,11 +853,7 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
 
     // Title of the modal
     this.titleEl.setText('TikZ graphical editor');
-    this.titleEl.setCssStyles({
-      borderBottom: '1px solid var(--border-color)',
-      paddingBottom: '10px',
-      marginBottom: '0'
-    });
+    this.titleEl.addClass('texcore-tikz-modal-title');
 
     if (this.onSaveCallback) {
       const headerBtn = this.modalEl.createEl('button', {
@@ -802,9 +882,9 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     }
     this.packages = [...AssetsManager.getRegistry()];
 
-    // Add spacebar and shortcut key listeners
-    activeDocument.addEventListener('keydown', this.handleKeyDown);
-    activeDocument.addEventListener('keyup', this.handleKeyUp);
+    this.boundDoc = this.modalEl.ownerDocument;
+    this.boundDoc.addEventListener('keydown', this.handleKeyDown);
+    this.boundDoc.addEventListener('keyup', this.handleKeyUp);
 
     // Add manual close button click handler
     const closeBtn = this.modalEl.querySelector<HTMLElement>('.modal-close-button');
@@ -818,10 +898,14 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
 
     // Parse initial source code if present
     this.elements = [];
+    this.preambleLines = [];
+    this.passthroughStatements = [];
     if (this.initialSource) {
       const parsedResult = this.codec.parse(this.initialSource);
       this.elements = parsedResult.elements;
       this.pictureOptions = parsedResult.pictureOptions;
+      this.preambleLines = parsedResult.preambleLines ?? [];
+      this.passthroughStatements = parsedResult.passthroughStatements ?? [];
     }
 
     // Initial history state
@@ -845,11 +929,12 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     const { contentEl } = this;
     contentEl.empty();
     this.plugin.isTikzEditorOpen = false;
-    this.plugin.updateEditorExtensions();
 
-    // Clean up key listeners
-    activeDocument.removeEventListener('keydown', this.handleKeyDown);
-    activeDocument.removeEventListener('keyup', this.handleKeyUp);
+    if (this.boundDoc) {
+      this.boundDoc.removeEventListener('keydown', this.handleKeyDown);
+      this.boundDoc.removeEventListener('keyup', this.handleKeyUp);
+      this.boundDoc = null;
+    }
   }
 
   // DOM Builders
@@ -863,13 +948,8 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
     // Floating controls
     const controls = canvasAreaEl.createDiv({ cls: 'tikz-canvas-controls' });
 
-    const zoomOutBtn = controls.createEl('button', { title: 'Zoom out [ctrl + -]' });
-    const zoomOutParser = new DOMParser();
-    const zoomOutDoc = zoomOutParser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>`,
-      'image/svg+xml'
-    );
-    zoomOutBtn.appendChild(activeDocument.importNode(zoomOutDoc.documentElement, true));
+    const zoomOutBtn = controls.createEl('button', { title: 'Zoom out (Ctrl + -)' });
+    setIcon(zoomOutBtn, 'zoom-out');
     zoomOutBtn.onclick = () => {
       const oldZoom = this.zoom;
       this.zoom = Math.max(this.zoom - 0.1, 0.3);
@@ -887,13 +967,8 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
 
     const zoomLabel = controls.createSpan({ cls: 'zoom-label', text: '100%' });
 
-    const zoomInBtn = controls.createEl('button', { title: 'Zoom in [ctrl + +]' });
-    const zoomInParser = new DOMParser();
-    const zoomInDoc = zoomInParser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>`,
-      'image/svg+xml'
-    );
-    zoomInBtn.appendChild(activeDocument.importNode(zoomInDoc.documentElement, true));
+    const zoomInBtn = controls.createEl('button', { title: 'Zoom in (Ctrl + +)' });
+    setIcon(zoomInBtn, 'zoom-in');
     zoomInBtn.onclick = () => {
       const oldZoom = this.zoom;
       this.zoom = Math.min(this.zoom + 0.1, 3.0);
@@ -909,40 +984,25 @@ export class TikzEditorModal extends Modal implements TikzEditorContext {
       this.updateWorkspaceTransform();
     };
 
-    const resetBtn = controls.createEl('button', { title: 'Center view' });
-    const resetParser = new DOMParser();
-    const resetDoc = resetParser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`,
-      'image/svg+xml'
-    );
-    resetBtn.appendChild(activeDocument.importNode(resetDoc.documentElement, true));
+    const resetBtn = controls.createEl('button', { title: 'Center view (Ctrl + 0)' });
+    setIcon(resetBtn, 'crosshair');
     resetBtn.onclick = () => this.resetView();
 
     controls.createDiv({ cls: 'divider' });
 
-    const undoBtn = controls.createEl('button', { title: 'Undo [Ctrl + Z]' });
+    const undoBtn = controls.createEl('button', { title: 'Undo (Ctrl + Z)' });
     undoBtn.disabled = true;
-    const undoParser = new DOMParser();
-    const undoDoc = undoParser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`,
-      'image/svg+xml'
-    );
-    undoBtn.appendChild(activeDocument.importNode(undoDoc.documentElement, true));
+    setIcon(undoBtn, 'undo-2');
     undoBtn.onclick = () => this.handleUndo();
 
-    const redoBtn = controls.createEl('button', { title: 'Redo [Ctrl + Y]' });
+    const redoBtn = controls.createEl('button', { title: 'Redo (Ctrl + Y)' });
     redoBtn.disabled = true;
-    const redoParser = new DOMParser();
-    const redoDoc = redoParser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>`,
-      'image/svg+xml'
-    );
-    redoBtn.appendChild(activeDocument.importNode(redoDoc.documentElement, true));
+    setIcon(redoBtn, 'redo-2');
     redoBtn.onclick = () => this.handleRedo();
 
     // Workspace
     this.canvasWorkspaceEl = this.canvasContainerEl.createDiv({ cls: 'canvas-workspace' });
-    this.canvasWorkspaceEl.setCssStyles({ transformOrigin: '0 0' });
+    this.canvasWorkspaceEl.addClass('texcore-tikz-workspace-origin');
 
     // Grid lines
     this.canvasWorkspaceEl.createDiv({ cls: 'grid-background' });

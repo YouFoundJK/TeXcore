@@ -126,8 +126,9 @@ export class CustomHTMLMachine extends HTMLMachine {
     } else {
       const relH = (pos.h - this.textBlockOriginH) * this.pointsPerDviUnit;
       const relV = (pos.v - this.textBlockOriginV) * this.pointsPerDviUnit;
+      const fillColor = this.color || 'currentColor';
       this.output.write(
-        `<text alignment-baseline="baseline" y="${relV}" x="${relH}" style="font-family: ${this.font.name}; font-size: ${fontsize};">${htmlText}</text>\n`
+        `<text alignment-baseline="baseline" y="${relV}" x="${relH}" fill="${fillColor}" style="font-family: ${this.font.name}; font-size: ${fontsize};">${htmlText}</text>\n`
       );
     }
     return (textWidth * dviUnitsPerFontUnit * this.font.scaleFactor) / this.font.designSize;
@@ -135,30 +136,70 @@ export class CustomHTMLMachine extends HTMLMachine {
 }
 
 import zlib from 'zlib';
-import { requestUrl, type Notice } from 'obsidian';
+import { promisify } from 'util';
+import { normalizePath, requestUrl, type Notice } from 'obsidian';
 import { showNotice } from 'utils/obsidian';
-import LatexReferencer from '../../../main';
+import { stripLatexComments } from 'utils/parse';
+import type LatexReferencer from '../../../main';
 import { TIKZJAX_ASSETS } from './assets-manifest';
-// @ts-ignore
+// @ts-expect-error -- inline worker module provided by esbuild-plugin-inline-worker
 import TikzJaxWorker from './tikzjax.worker';
+
+const gunzipAsync = promisify(zlib.gunzip);
 
 let cachedWasm: Uint8Array | null = null;
 let cachedCore: Uint8Array | null = null;
 
+interface CompileJob {
+  code: string;
+  files: Record<string, Uint8Array>;
+  resolve: (result: { dvi: Uint8Array; logs: string }) => void;
+  reject: (err: Error) => void;
+}
+
 export class TikzJaxLoader {
+  private worker: Worker | null = null;
+  private queue: CompileJob[] = [];
+  private activeJob: CompileJob | null = null;
+  private activeTimeoutId: number | null = null;
+
   constructor(private plugin: LatexReferencer) {}
 
   /**
-   * Parse packages and libraries from TikZ code block
+   * Terminates active worker, rejects queued jobs, clears timeouts, and frees ~70MB WASM/core buffers.
+   */
+  public dispose(): void {
+    if (this.activeTimeoutId !== null) {
+      window.clearTimeout(this.activeTimeoutId);
+      this.activeTimeoutId = null;
+    }
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+    if (this.activeJob) {
+      this.activeJob.reject(new Error('TikZJax renderer unloaded.'));
+      this.activeJob = null;
+    }
+    while (this.queue.length > 0) {
+      const job = this.queue.shift();
+      job?.reject(new Error('TikZJax renderer unloaded.'));
+    }
+    cachedWasm = null;
+    cachedCore = null;
+  }
+
+  /**
+   * Parse packages and libraries from TikZ code block (comment-aware).
    */
   private parsePreamble(code: string): { packages: string[]; libraries: string[] } {
+    const cleanCode = stripLatexComments(code);
     const packages: string[] = [];
     const libraries: string[] = [];
 
-    // Match \usepackage[options]{package1,package2} or \usepackage{package1}
     const pkgRegex = /\\usepackage(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g;
-    let match;
-    while ((match = pkgRegex.exec(code)) !== null) {
+    let match: RegExpExecArray | null;
+    while ((match = pkgRegex.exec(cleanCode)) !== null) {
       const pkgs = match[1]
         .split(',')
         .map(p => p.trim())
@@ -166,9 +207,8 @@ export class TikzJaxLoader {
       packages.push(...pkgs);
     }
 
-    // Match \usetikzlibrary{lib1,lib2}
     const libRegex = /\\usetikzlibrary\s*\{([^}]+)\}/g;
-    while ((match = libRegex.exec(code)) !== null) {
+    while ((match = libRegex.exec(cleanCode)) !== null) {
       const libs = match[1]
         .split(',')
         .map(l => l.trim())
@@ -194,10 +234,11 @@ export class TikzJaxLoader {
     const pluginDir = this.plugin.manifest.dir;
     if (!pluginDir) return null;
 
-    const localPath = `${pluginDir}/tikzjax-assets/${filename}`;
+    const localPath = normalizePath(`${pluginDir}/tikzjax-assets/${filename}`);
     const cdnUrl = `https://raw.githubusercontent.com/YouFoundJK/TeXcore/main/tikzjax-assets/${filename}`;
 
     let notice: Notice | null = null;
+    let timeoutId: number | null = null;
     try {
       notice = showNotice(`TeXcore: Downloading TikZ asset ${filename}...`, 0);
 
@@ -207,12 +248,12 @@ export class TikzJaxLoader {
           method: 'GET',
           contentType: 'application/octet-stream'
         }),
-        new Promise<never>((_, reject) =>
-          window.setTimeout(
+        new Promise<never>((_, reject) => {
+          timeoutId = window.setTimeout(
             () => reject(new Error('Network request timed out after 10 seconds.')),
             10000
-          )
-        )
+          );
+        })
       ]);
 
       if (response.status !== 200) {
@@ -243,6 +284,10 @@ export class TikzJaxLoader {
         `TeXcore error: Failed to download TikZ asset ${filename}. Check internet connection.`
       );
       return null;
+    } finally {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
     }
   }
 
@@ -278,15 +323,13 @@ export class TikzJaxLoader {
     const pluginDir = this.plugin.manifest.dir;
     if (!pluginDir) return null;
 
-    const filePath = `${pluginDir}/tikzjax-assets/${filename}`;
+    const filePath = normalizePath(`${pluginDir}/tikzjax-assets/${filename}`);
     try {
       let compressedData: ArrayBufferLike;
       if (await adapter.exists(filePath)) {
         try {
           compressedData = await adapter.readBinary(filePath);
-          const decompressed = (zlib as unknown as { gunzipSync(buf: Buffer): Buffer }).gunzipSync(
-            Buffer.from(compressedData)
-          );
+          const decompressed = await gunzipAsync(Buffer.from(compressedData));
           return new Uint8Array(decompressed);
         } catch (decompError) {
           console.warn(
@@ -310,9 +353,7 @@ export class TikzJaxLoader {
         return null;
       }
       compressedData = downloaded.buffer;
-      const decompressed = (zlib as unknown as { gunzipSync(buf: Buffer): Buffer }).gunzipSync(
-        Buffer.from(compressedData)
-      );
+      const decompressed = await gunzipAsync(Buffer.from(compressedData));
       return new Uint8Array(decompressed);
     } catch (err) {
       console.error(`Latex Referencer: Failed to load/decompress asset ${filename}`, err);
@@ -478,6 +519,8 @@ export class TikzJaxLoader {
           'tex_files/pgfmoduledecorations.code.tex.gz',
           'tex_files/tikzlibrarydecorations.pathmorphing.code.tex.gz',
           'tex_files/pgflibrarydecorations.pathmorphing.code.tex.gz',
+          'tex_files/tikzlibrarydecorations.pathreplacing.code.tex.gz',
+          'tex_files/pgflibrarydecorations.pathreplacing.code.tex.gz',
           'tex_files/tikzlibrarydecorations.shapes.code.tex.gz',
           'tex_files/pgflibrarydecorations.shapes.code.tex.gz'
         ].forEach(f => {
@@ -485,6 +528,46 @@ export class TikzJaxLoader {
             assetsToLoad.add(f);
           }
         });
+      } else if (lib.startsWith('circuits.logic')) {
+        availableAssets
+          .filter(
+            name =>
+              name.includes('circuits') ||
+              name.includes('shapes.gates.logic') ||
+              name.includes('tikzlibrarycalc') ||
+              name.includes('pgfmoduleoo')
+          )
+          .forEach(name => assetsToLoad.add(name));
+      } else if (lib.startsWith('circuits.ee')) {
+        availableAssets
+          .filter(
+            name =>
+              name.includes('circuits') ||
+              name.includes('shapes.gates.ee') ||
+              name.includes('tikzlibrarycalc') ||
+              name.includes('pgfmoduleoo')
+          )
+          .forEach(name => assetsToLoad.add(name));
+      } else if (lib.startsWith('shapes.')) {
+        availableAssets
+          .filter(
+            name =>
+              name.includes('tikzlibraryshapes.code.tex') ||
+              name.includes('pgflibraryshapes.code.tex')
+          )
+          .forEach(name => assetsToLoad.add(name));
+      } else if (lib === 'patterns.meta') {
+        availableAssets
+          .filter(name => name.includes('patterns'))
+          .forEach(name => assetsToLoad.add(name));
+      } else if (lib.startsWith('graphs')) {
+        availableAssets
+          .filter(name => name.includes('graphs'))
+          .forEach(name => assetsToLoad.add(name));
+      } else if (lib.startsWith('datavisualization')) {
+        availableAssets
+          .filter(name => name.includes('datavisualization') || name.includes('pgfmoduleoo'))
+          .forEach(name => assetsToLoad.add(name));
       }
     }
 
@@ -506,61 +589,111 @@ export class TikzJaxLoader {
     }
 
     // 4. Run the compilation inside the Web Worker
-    const dviData = await this.runWorkerCompile(tidyCode, filesToLoad);
+    const { dvi: dviData, logs } = await this.runWorkerCompile(tidyCode, filesToLoad);
 
     // 5. Convert DVI output to SVG element
-    return this.dviToSvg(dviData);
+    return this.dviToSvg(dviData, logs);
   }
 
   /**
-   * Spawns the Web Worker and compiles the code
+   * Queues compilation on a single reusable Web Worker so multiple TikZ blocks
+   * or math labels never stampede parallel 72MB WASM allocations.
    */
-  private runWorkerCompile(code: string, files: Record<string, Uint8Array>): Promise<Uint8Array> {
+  private runWorkerCompile(
+    code: string,
+    files: Record<string, Uint8Array>
+  ): Promise<{ dvi: Uint8Array; logs: string }> {
     return new Promise((resolve, reject) => {
-      let worker: Worker;
-      try {
-        const WorkerConstructor = TikzJaxWorker as unknown as new () => Worker;
-        worker = new WorkerConstructor();
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-        return;
-      }
-
-      const timeoutId = window.setTimeout(() => {
-        worker.terminate();
-        reject(new Error('TikZ compilation timed out after 15 seconds.'));
-      }, 15000);
-
-      worker.onmessage = (e: MessageEvent) => {
-        const data = e.data as { type: string; dvi?: Uint8Array; error?: string };
-        if (data.type === 'success' && data.dvi) {
-          window.clearTimeout(timeoutId);
-          resolve(data.dvi);
-          worker.terminate();
-        } else if (data.type === 'error') {
-          window.clearTimeout(timeoutId);
-          reject(new Error(data.error || 'Unknown error occurred in worker.'));
-          worker.terminate();
-        }
-      };
-
-      worker.onerror = (err: ErrorEvent) => {
-        window.clearTimeout(timeoutId);
-        reject(err.error instanceof Error ? err.error : new Error(err.message || 'Worker error'));
-        worker.terminate();
-      };
-
-      // Start compile
-      worker.postMessage({ type: 'compile', code, files });
+      this.queue.push({ code, files, resolve, reject });
+      this.pumpQueue();
     });
+  }
+
+  private ensureWorker(): Worker {
+    if (!this.worker) {
+      const WorkerConstructor = TikzJaxWorker as unknown as new () => Worker;
+      this.worker = new WorkerConstructor();
+    }
+    return this.worker;
+  }
+
+  private pumpQueue(): void {
+    if (this.activeJob || this.queue.length === 0) return;
+
+    const job = this.queue.shift();
+    if (!job) return;
+    this.activeJob = job;
+
+    let worker: Worker;
+    try {
+      worker = this.ensureWorker();
+    } catch (err) {
+      this.activeJob = null;
+      job.reject(err instanceof Error ? err : new Error(String(err)));
+      this.pumpQueue();
+      return;
+    }
+
+    const finishJob = (
+      outcome: { dvi?: Uint8Array; logs?: string; err?: Error },
+      resetWorker = false
+    ) => {
+      if (this.activeTimeoutId !== null) {
+        window.clearTimeout(this.activeTimeoutId);
+        this.activeTimeoutId = null;
+      }
+      if (resetWorker && this.worker) {
+        this.worker.terminate();
+        this.worker = null;
+      }
+      const current = this.activeJob;
+      this.activeJob = null;
+      if (current) {
+        if (outcome.dvi) current.resolve({ dvi: outcome.dvi, logs: outcome.logs ?? '' });
+        else current.reject(outcome.err ?? new Error('Unknown TikZ worker error.'));
+      }
+      this.pumpQueue();
+    };
+
+    this.activeTimeoutId = window.setTimeout(() => {
+      finishJob({ err: new Error('TikZ compilation timed out after 15 seconds.') }, true);
+    }, 15000);
+
+    worker.onmessage = (e: MessageEvent) => {
+      const data = e.data as { type: string; dvi?: Uint8Array; logs?: string; error?: string };
+      if (data.type === 'success' && data.dvi) {
+        finishJob({ dvi: data.dvi, logs: data.logs ?? '' });
+      } else if (data.type === 'error') {
+        finishJob({ err: new Error(data.error || 'Unknown error occurred in worker.') });
+      }
+    };
+
+    worker.onerror = (err: ErrorEvent) => {
+      finishJob(
+        {
+          err: err.error instanceof Error ? err.error : new Error(err.message || 'Worker error')
+        },
+        true
+      );
+    };
+
+    worker.postMessage({ type: 'compile', code: job.code, files: job.files });
   }
 
   /**
    * Converts DVI format to SVG
    */
-  private async dviToSvg(dvi: Uint8Array): Promise<SVGElement> {
+  private async dviToSvg(dvi: Uint8Array, texLogs = ''): Promise<SVGElement> {
     if (dvi.length === 0) {
-      throw new Error('TikZJax Error: The generated DVI file is completely empty.');
+      const errorLines = texLogs
+        .split(/\r?\n/)
+        .filter(l => l.startsWith('!'))
+        .join('\n');
+      throw new Error(
+        errorLines
+          ? `TikZJax Error: The generated DVI file is empty.\n${errorLines}`
+          : 'TikZJax Error: The generated DVI file is completely empty.'
+      );
     }
 
     let html = '';
@@ -618,8 +751,16 @@ export class TikzJaxLoader {
     const svgs = Array.from(doc.querySelectorAll('svg'));
 
     if (svgs.length === 0) {
+      const errorLines = texLogs
+        .split(/\r?\n/)
+        .filter(l => l.startsWith('!'))
+        .join('\n');
       console.error('[TeXcore] Raw HTML output:', html);
-      throw new Error('TikZJax Error: DVI conversion succeeded but no SVGs were found.');
+      throw new Error(
+        errorLines
+          ? `TikZJax Error: DVI conversion succeeded but no SVGs were found.\n${errorLines}`
+          : 'TikZJax Error: DVI conversion succeeded but no SVGs were found.'
+      );
     }
 
     // If there are multiple pages, one might be a blank cropping artifact or typeset warnings.

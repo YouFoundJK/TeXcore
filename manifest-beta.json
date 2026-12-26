@@ -1,9 +1,9 @@
 {
   "id": "texcore",
   "name": "TeXcore",
-  "version": "0.0.3.5",
-  "minAppVersion": "1.5.7",
-  "description": "Automatic equation numbering, Tex Diagrams rendering, and more to transforms your vault into a rich ecosystem for scientific drafting and study.",
+  "version": "0.0.4-beta.1",
+  "minAppVersion": "1.7.2",
+  "description": "Automatic equation numbering, cross-note equation references, TikZ diagram rendering and visual editing, table cell merging, and PDF export.",
   "author": "Jovi Koikkara",
   "authorUrl": "https://github.com/YouFoundJK",
   "fundingUrl": "https://github.com/YouFoundJK",

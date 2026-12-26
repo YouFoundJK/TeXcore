@@ -1,0 +1,71 @@
+{% extends "base.html" %} {% block extrahead %}
+<!-- Open Graph / Facebook -->
+<meta property="og:type" content="website" />
+<meta
+  property="og:title"
+  content="{% if page.title %}{{ page.title }} - {% endif %}{{ config.site_name }}"
+/>
+<meta
+  property="og:description"
+  content="{% if page.meta and page.meta.description %}{{ page.meta.description }}{% elif config.site_description %}{{ config.site_description }}{% else %}Automatic equation numbering, cross-note equation references, TikZ diagram rendering and visual editing, table cell merging, and PDF export for Obsidian.{% endif %}"
+/>
+<meta property="og:url" content="{{ page.canonical_url }}" />
+<meta property="og:site_name" content="{{ config.site_name }}" />
+
+<!-- Twitter -->
+<meta name="twitter:card" content="summary" />
+<meta
+  name="twitter:title"
+  content="{% if page.title %}{{ page.title }} - {% endif %}{{ config.site_name }}"
+/>
+<meta
+  name="twitter:description"
+  content="{% if page.meta and page.meta.description %}{{ page.meta.description }}{% elif config.site_description %}{{ config.site_description }}{% else %}Automatic equation numbering, cross-note equation references, TikZ diagram rendering and visual editing, table cell merging, and PDF export for Obsidian.{% endif %}"
+/>
+
+{% if config.extra.docs_channel == "beta" %}
+<!-- Prevent search engines from indexing unreleased Beta documentation -->
+<meta name="robots" content="noindex, nofollow" />
+{% else %}
+<!-- AI Snippet Control -->
+<meta name="robots" content="max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+{% endif %}
+
+<!-- Structured Data (JSON-LD) -->
+<script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "{{ config.site_name }}",
+    "applicationCategory": "ProductivityApplication",
+    "operatingSystem": "Windows, macOS, Linux",
+    "url": "{{ config.site_url }}",
+    "description": "{{ config.site_description }}",
+    "softwareVersion": "{{ config.extra.docs_version | default('0.0.3') }}",
+    "offers": {
+      "@type": "Offer",
+      "price": "0.00",
+      "priceCurrency": "USD"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "Jovi Koikkara",
+      "url": "https://github.com/YouFoundJK"
+    }
+  }
+</script>
+{% endblock %} {% block announce %} {% if config.extra.docs_channel == "beta" %} {% set base =
+base_url if base_url.endswith('/') else base_url ~ '/' %}
+<div class="tc-beta-banner">
+  <span class="tc-beta-banner__badge">Beta</span>
+  <span>
+    You are viewing <strong>Beta</strong> documentation{% if config.extra.docs_version %} (<code
+      >{{ config.extra.docs_version }}</code
+    >){% endif %} &mdash; features here may not be released yet.
+  </span>
+  <a href="{{ base }}../" class="tc-beta-banner__link" data-tc-version-switch="stable"
+    >Switch to Stable{% if config.extra.stable_version %} ({{ config.extra.stable_version }}){%
+    endif %}</a
+  >
+</div>
+{% endif %} {% endblock %}

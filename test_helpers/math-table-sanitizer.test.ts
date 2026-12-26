@@ -1,3 +1,4 @@
+import { hasMathBrTag } from '../src/utils/parse';
 import {
   sanitizeTableMath,
   pruneMathBrGlyphs,
@@ -174,7 +175,7 @@ describe('fixTableMerrors recovery tests', () => {
     const cell = createEl('td', {}, [
       createEl('strong', {}, ['Ion–ion potential']),
       createEl('br'),
-      createEl('mjx-container', { class: 'MathJax' }, [
+      createEl('mjx-container', { class: 'MathJax', display: 'true' }, [
         createEl('mjx-merror', { 'data-mjx-error': 'Erroneous nesting of equation structures' }, [
           createEl('mjx-mtext', {}, [
             '\\begin{align}<br>u_{ij}(12) &= u^{000}_{ij}(r)<br>\\end{align}<br>\\label{eq-4a8b2c0d}<br>'
@@ -212,10 +213,12 @@ describe('fixTableMerrors recovery tests', () => {
 describe('fixTableMathWithBr tests', () => {
   it('detects contaminated data-latex with <br> and re-renders clean equation', () => {
     const cell = createEl('td', {}, [
-      createEl('mjx-container', { class: 'MathJax' }, [
-        createEl('mjx-math', { 'data-latex': '<br>g_{ij}(12) = g^{000}_{ij}(r)<br>\\label{eq-3a7c5d8e}<br>' }, [
-          createEl('mjx-mi', {}, ['g'])
-        ])
+      createEl('mjx-container', { class: 'MathJax', display: 'true' }, [
+        createEl(
+          'mjx-math',
+          { 'data-latex': '<br>g_{ij}(12) = g^{000}_{ij}(r)<br>\\label{eq-3a7c5d8e}<br>' },
+          [createEl('mjx-mi', {}, ['g'])]
+        )
       ])
     ]);
 
@@ -296,5 +299,13 @@ describe('resetMathJaxLabels tests', () => {
     expect(mj.config.tex.ignoreDuplicateLabels).toBe(true);
     expect(mj.startup.document.inputJax[0].parseOptions.options.ignoreDuplicateLabels).toBe(true);
     expect(mj.startup.document.inputJax[0].parseOptions.tags.allLabels).toEqual({});
+  });
+
+  it('hasMathBrTag is stateless across repeated calls', () => {
+    expect(hasMathBrTag('a <br> b')).toBe(true);
+    expect(hasMathBrTag('a <br> b')).toBe(true);
+    expect(hasMathBrTag('a < b')).toBe(false);
+    expect(hasMathBrTag('a &lt;br/&gt; b')).toBe(true);
+    expect(hasMathBrTag('a &lt;br/&gt; b')).toBe(true);
   });
 });

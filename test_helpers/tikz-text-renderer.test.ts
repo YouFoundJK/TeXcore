@@ -38,7 +38,7 @@ describe('TikzTextRenderer', () => {
     expect(mockRender).toHaveBeenCalledTimes(1);
     const calledSnippet = mockRender.mock.calls[0][0];
     expect(calledSnippet).toContain(
-      '\\node[inner sep=0pt, outer sep=0pt, text={#ff0000}, font=\\normalsize] at (0, 0) {$\\frac{1}{2}$};'
+      '\\node[inner sep=0pt, outer sep=0pt, text={rgb,255:red,255;green,0;blue,0}, font=\\normalsize] at (0, 0) {$\\frac{1}{2}$};'
     );
 
     const svg = container.querySelector('svg');
@@ -127,4 +127,3 @@ describe('TikzTextRenderer', () => {
     expect(svg.getAttribute('height')).toBe('56.23px');
   });
 });
-

@@ -110,9 +110,7 @@ describe('Live Preview equation link renderer regression tests', () => {
       'See [[#^eq-mhvg3tea]].'
     ].join('\n');
 
-    const mockApp = MockAppBuilder.make()
-      .file('note.md', new FileBuilder().text(content))
-      .done();
+    const mockApp = MockAppBuilder.make().file('note.md', new FileBuilder().text(content)).done();
 
     const targetFile = mockApp.vault.getFileByPath('note.md');
     expect(targetFile).toBeInstanceOf(TFile);
@@ -139,5 +137,62 @@ describe('Live Preview equation link renderer regression tests', () => {
     });
 
     expect(result).toBe('(1)');
+  });
+
+  it('LatexLinkProvider resolves aliased local links when getFirstLinkpathDest returns null', () => {
+    const content = [
+      '$$',
+      'F = ma',
+      '% id: eq-newton1',
+      '$$',
+      '',
+      'See [[#^eq-newton1|Newton]].'
+    ].join('\n');
+
+    const mockApp = MockAppBuilder.make().file('note.md', new FileBuilder().text(content)).done();
+
+    const targetFile = mockApp.vault.getFileByPath('note.md');
+    expect(targetFile).toBeInstanceOf(TFile);
+    if (!targetFile) return;
+
+    jest.spyOn(mockApp.metadataCache, 'getFirstLinkpathDest').mockReturnValue(null);
+    (mockApp.workspace as unknown as Record<string, unknown>).getActiveViewOfType = jest.fn(
+      () => null
+    );
+
+    const mockPlugin = {
+      app: mockApp,
+      settings: {
+        numberOnlyReferencedEquations: true,
+        eqNumberPrefix: '',
+        eqNumberSuffix: '',
+        eqNumberInit: 1,
+        eqNumberStyle: 'arabic',
+        eqRefPrefix: '',
+        eqRefSuffix: '',
+        noteTitleInEquationLink: false
+      } as Partial<PluginSettings>
+    } as unknown as LatexReferencer;
+
+    const provider = new LatexLinkProvider(mockPlugin);
+    const result = provider.provide({ path: '', subpath: '#^eq-newton1' }, targetFile, null, {
+      path: 'note.md',
+      content
+    });
+
+    expect(result).toBe('(1)');
+  });
+
+  it('H1: forEachEquationLinkRange ignores inline code spans and escaped \\[[ links', async () => {
+    const { EditorState } = await import('@codemirror/state');
+    const { forEachEquationLinkRange } =
+      await import('../src/core/linker/live-preview-link-renderer');
+    const doc = 'Code `[[#^eq-1]]` and escaped \\[[#^eq-2]] and real [[#^eq-3]].';
+    const state = EditorState.create({ doc });
+    const found: string[] = [];
+    forEachEquationLinkRange(state, 0, doc.length, (_from, _to, linkText) => {
+      found.push(linkText);
+    });
+    expect(found).toEqual(['#^eq-3']);
   });
 });

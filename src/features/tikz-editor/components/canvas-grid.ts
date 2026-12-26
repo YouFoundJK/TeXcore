@@ -1,6 +1,7 @@
 import { type TikzEditorContext, type EditorElement } from '../types';
 import { AssetsManager } from '../assets-manager';
 import { TikzTextRenderer } from '../utils/tikz-text-renderer';
+import { setCssProps } from '../../../utils/obsidian';
 
 export class CanvasGrid {
   private draggingId: string | null = null;
@@ -162,8 +163,7 @@ export class CanvasGrid {
 
   private renderAxes() {
     const axisOverlay = this.workspaceEl.querySelector('.axis-overlay');
-    if (!axisOverlay) return;
-    axisOverlay.innerHTML = '';
+    if (!axisOverlay || axisOverlay.childNodes.length > 0) return;
 
     const svgNS = 'http://www.w3.org/2000/svg';
     const lineX = activeDocument.createElementNS(svgNS, 'line');
@@ -205,7 +205,7 @@ export class CanvasGrid {
   }
 
   public renderWires() {
-    this.wiresOverlayEl.innerHTML = '';
+    this.wiresOverlayEl.replaceChildren();
     const svgNS = 'http://www.w3.org/2000/svg';
     const selectedVertices = this.context.getSelectedVertices();
     const elements = this.context.getElements();
@@ -228,9 +228,7 @@ export class CanvasGrid {
       if (isBracket) {
         const strokeColor = selectedVertices.some(v => v.elementId === elem.id)
           ? 'var(--text-accent)'
-          : elem.style.color && elem.style.color !== '#f8e7ad'
-            ? elem.style.color
-            : '#e2e8f0';
+          : elem.style.color || 'var(--text-normal)';
 
         const dir =
           elem.style.bracketDirection ?? (elem.name === 'Left bracket' ? 'left' : 'right');
@@ -242,7 +240,7 @@ export class CanvasGrid {
         pathClick.setAttribute('stroke', 'transparent');
         pathClick.setAttribute('stroke-width', '16');
         pathClick.setAttribute('fill', 'none');
-        pathClick.setCssStyles({ cursor: 'pointer' });
+        pathClick.classList.add('texcore-tikz-pointer');
         group.appendChild(pathClick);
 
         const path = activeDocument.createElementNS(svgNS, 'path');
@@ -264,18 +262,14 @@ export class CanvasGrid {
           foreign.setAttribute('y', (ly - 20).toString());
           foreign.setAttribute('width', '200');
           foreign.setAttribute('height', '40');
-          foreign.setCssStyles({ overflow: 'visible', pointerEvents: 'none' });
+          foreign.classList.add('texcore-tikz-foreign');
 
           const div = activeDocument.createElement('div');
-          div.setCssStyles({
-            display: 'flex',
-            justifyContent: isRight ? 'flex-start' : 'flex-end',
-            alignItems: 'center',
-            width: '100%',
-            height: '100%',
-            fontSize: `${fontSizePx}px`,
-            fontWeight: elem.style.bold ? 'bold' : 'normal',
-            fontStyle: elem.style.italic ? 'italic' : 'normal',
+          div.className = `texcore-tikz-label-box ${isRight ? 'is-right' : 'is-left'}`;
+          div.setCssProps({
+            'font-size': `${fontSizePx}px`,
+            'font-weight': elem.style.bold ? 'bold' : 'normal',
+            'font-style': elem.style.italic ? 'italic' : 'normal',
             color: elem.style.color || 'var(--text-normal)'
           });
 
@@ -291,7 +285,7 @@ export class CanvasGrid {
         lineClick.setAttribute('y2', elem.y2.toString());
         lineClick.setAttribute('stroke', 'transparent');
         lineClick.setAttribute('stroke-width', '12');
-        lineClick.setCssStyles({ cursor: 'pointer' });
+        lineClick.classList.add('texcore-tikz-pointer');
         group.appendChild(lineClick);
 
         const isBasicWire =
@@ -299,9 +293,7 @@ export class CanvasGrid {
         if (isBasicWire) {
           const strokeColor = selectedVertices.some(v => v.elementId === elem.id)
             ? 'var(--text-accent)'
-            : elem.style.color && elem.style.color !== '#f8e7ad'
-              ? elem.style.color
-              : '#e2e8f0';
+            : elem.style.color || 'var(--text-normal)';
 
           if (elem.style.lineStyle === 'crossed') {
             const dx = elem.x2 - elem.x;
@@ -444,18 +436,14 @@ export class CanvasGrid {
             foreign.setAttribute('y', (midY - 20).toString());
             foreign.setAttribute('width', '200');
             foreign.setAttribute('height', '40');
-            foreign.setCssStyles({ overflow: 'visible', pointerEvents: 'none' });
+            foreign.classList.add('texcore-tikz-foreign');
 
             const div = activeDocument.createElement('div');
-            div.setCssStyles({
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              width: '100%',
-              height: '100%',
-              fontSize: `${fontSizePx}px`,
-              fontWeight: elem.style.bold ? 'bold' : 'normal',
-              fontStyle: elem.style.italic ? 'italic' : 'normal',
+            div.className = 'texcore-tikz-label-box is-center';
+            div.setCssProps({
+              'font-size': `${fontSizePx}px`,
+              'font-weight': elem.style.bold ? 'bold' : 'normal',
+              'font-style': elem.style.italic ? 'italic' : 'normal',
               color: elem.style.color || 'var(--text-normal)'
             });
 
@@ -475,7 +463,7 @@ export class CanvasGrid {
         handleStart.setAttribute('fill', 'var(--interactive-accent)');
         handleStart.setAttribute('stroke', 'var(--text-on-accent)');
         handleStart.setAttribute('stroke-width', '1.5');
-        handleStart.setCssStyles({ cursor: 'move' });
+        handleStart.classList.add('texcore-tikz-handle');
         handleStart.addEventListener('mousedown', e => {
           this.handleWireHandleMouseDown(e, elem, 'start');
         });
@@ -488,7 +476,7 @@ export class CanvasGrid {
         handleEnd.setAttribute('fill', 'var(--interactive-accent)');
         handleEnd.setAttribute('stroke', 'var(--text-on-accent)');
         handleEnd.setAttribute('stroke-width', '1.5');
-        handleEnd.setCssStyles({ cursor: 'move' });
+        handleEnd.classList.add('texcore-tikz-handle');
         handleEnd.addEventListener('mousedown', e => {
           this.handleWireHandleMouseDown(e, elem, 'end');
         });
@@ -544,16 +532,16 @@ export class CanvasGrid {
           'transform',
           `translate(${midX}, ${midY}) rotate(${angle}) translate(-25, -10)`
         );
-        innerG.setCssStyles({ opacity: '0.7' });
+        innerG.classList.add('texcore-tikz-ghost');
 
         const svgWrap = activeDocument.createElementNS(svgNS, 'g');
-        svgWrap.setCssStyles({ color: 'var(--text-accent)' });
+        svgWrap.classList.add('texcore-tikz-accent');
 
         const parser = new DOMParser();
         const doc = parser.parseFromString(activeTemplate.svgMarkup, 'text/html');
         const svgNode = doc.querySelector('svg');
         if (svgNode) {
-          svgNode.setCssStyles({ color: 'var(--text-accent)' });
+          svgNode.classList.add('texcore-tikz-accent');
           svgNode.setAttribute('stroke', 'var(--text-accent)');
           svgNode.setAttribute('stroke-width', '1.5');
           svgWrap.appendChild(activeDocument.importNode(svgNode, true));
@@ -663,7 +651,7 @@ export class CanvasGrid {
           input.value = elem.label;
           const fontSizePx = this.ptToCanvasPx(elem.style.fontSize);
           input.style.fontSize = `${fontSizePx}px`;
-          if (elem.style.color && elem.style.color !== '#f8e7ad') {
+          if (elem.style.color) {
             input.style.color = elem.style.color;
           }
 
@@ -767,7 +755,7 @@ export class CanvasGrid {
           svgEl.setAttribute('width', size.toString());
           svgEl.setAttribute('height', size.toString());
           svgEl.setAttribute('viewBox', `0 0 ${size} ${size}`);
-          svgEl.setCssStyles({ overflow: 'visible' });
+          svgEl.classList.add('texcore-tikz-overflow-visible');
 
           const circleEl = activeDocument.createElementNS(svgNS, 'circle');
           circleEl.setAttribute('cx', center.toString());
@@ -796,7 +784,18 @@ export class CanvasGrid {
           const doc = parser.parseFromString(svg, 'text/html');
           const svgNode = doc.querySelector('svg');
           if (svgNode) {
-            visual.appendChild(activeDocument.importNode(svgNode, true));
+            const imported = activeDocument.importNode(svgNode, true) as SVGElement;
+            const elemColor = elem.style.color || 'var(--text-normal)';
+            setCssProps(imported, { color: elemColor });
+            if (elem.style.thickness !== undefined) {
+              const strokeW = Math.max(0.5, elem.style.thickness * 1.5).toString();
+              imported.querySelectorAll('[stroke-width]').forEach(child => {
+                if (child.getAttribute('stroke') !== 'none') {
+                  child.setAttribute('stroke-width', strokeW);
+                }
+              });
+            }
+            visual.appendChild(imported);
           }
         }
         el.appendChild(visual);
@@ -805,12 +804,14 @@ export class CanvasGrid {
           const label = activeDocument.createElement('div');
           label.className = 'node-label';
           const fontSizePx = this.ptToCanvasPx(elem.style.fontSize);
-          label.style.fontSize = `${fontSizePx}px`;
-          label.style.fontWeight = elem.style.bold ? 'bold' : 'normal';
-          label.style.fontStyle = elem.style.italic ? 'italic' : 'normal';
-          label.style.color = elem.style.color || 'var(--text-normal)';
+          setCssProps(label, {
+            'font-size': `${fontSizePx}px`,
+            'font-weight': elem.style.bold ? 'bold' : 'normal',
+            'font-style': elem.style.italic ? 'italic' : 'normal',
+            color: elem.style.color || 'var(--text-normal)'
+          });
           if (radiusPx > 0) {
-            label.setCssStyles({ top: `${Math.max(14, radiusPx + 4)}px` });
+            setCssProps(label, { top: `${Math.max(14, radiusPx + 4)}px` });
           }
 
           void this.textRenderer.renderTextOrMath(
@@ -874,7 +875,7 @@ export class CanvasGrid {
           bold: false,
           italic: false,
           math: false,
-          color: '#f8e7ad',
+          color: '',
           fontSize: 12,
           thickness: 1.0
         },
@@ -896,7 +897,7 @@ export class CanvasGrid {
         }
       };
 
-      const onMouseUp = (upEvent: MouseEvent) => {
+      const onMouseUp = (_upEvent: MouseEvent) => {
         if (this.wireStart && this.wireCurrent) {
           const dist = Math.hypot(
             this.wireCurrent.x - this.wireStart.x,
@@ -936,7 +937,7 @@ export class CanvasGrid {
                   bold: false,
                   italic: false,
                   math: false,
-                  color: '#f8e7ad',
+                  color: '',
                   fontSize: 12,
                   thickness: 1.5,
                   bracketDirection: dir,
@@ -961,7 +962,7 @@ export class CanvasGrid {
                   bold: false,
                   italic: false,
                   math: false,
-                  color: '#f8e7ad',
+                  color: '',
                   fontSize: 12,
                   thickness: 1.0,
                   lineStyle: wireStyle
@@ -990,7 +991,7 @@ export class CanvasGrid {
                   bold: false,
                   italic: false,
                   math: false,
-                  color: '#f8e7ad',
+                  color: '',
                   fontSize: 12,
                   thickness: 1.0,
                   lineStyle: wireStyle
@@ -1029,7 +1030,7 @@ export class CanvasGrid {
           bold: false,
           italic: false,
           math: false,
-          color: '#f8e7ad',
+          color: '',
           fontSize: 12,
           thickness: 1.0
         },

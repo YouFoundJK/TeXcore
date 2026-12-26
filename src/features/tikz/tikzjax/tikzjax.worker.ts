@@ -370,7 +370,7 @@ export function tex_final_end() {
   }
 }
 
-export function close(descriptor: number) {
+export function close(_descriptor: number) {
   // No-op: files are kept in memory for reading after close
 }
 
@@ -461,15 +461,36 @@ async function compile(code: string, filesMap: Record<string, Uint8Array>): Prom
     let cleanCode = strippedCode.replace(/\\documentclass\s*(\[[^\]]*\])?\s*\{[^}]*\}/g, '');
     cleanCode = cleanCode.replace(/\\usepackage\s*(\[[^\]]*\])?\s*\{tikz\}/g, '');
 
-    // Split cleanCode into preamble and body. Preamble commands (like \usepackage,
-    // \usetikzlibrary, \newcommand, etc.) must go before \begin{document}.
+    // Split cleanCode into preamble and body using brace-depth tracking so multi-line
+    // \tikzset{...}, \definecolor{...}, \newcommand{...}, and \pgfplotsset{...}
+    // are never split in half by \begin{document}.
     const lines = cleanCode.split('\n');
     const preambleLines: string[] = [];
     const bodyLines: string[] = [];
     let inPreamble = true;
+    let preambleBraceDepth = 0;
+
+    const updateBraceDepth = (line: string) => {
+      for (let ci = 0; ci < line.length; ci++) {
+        if (line[ci] === '\\') {
+          ci++;
+          continue;
+        }
+        if (line[ci] === '%') {
+          break;
+        }
+        if (line[ci] === '{') preambleBraceDepth++;
+        else if (line[ci] === '}') preambleBraceDepth = Math.max(0, preambleBraceDepth - 1);
+      }
+    };
 
     for (const line of lines) {
       const trimmed = line.trim();
+      if (inPreamble && preambleBraceDepth > 0) {
+        preambleLines.push(line);
+        updateBraceDepth(line);
+        continue;
+      }
       if (!trimmed) {
         if (inPreamble) preambleLines.push(line);
         else bodyLines.push(line);
@@ -486,6 +507,9 @@ async function compile(code: string, filesMap: Record<string, Uint8Array>): Prom
         trimmed.startsWith('\\usetikzlibrary') ||
         trimmed.startsWith('\\newcommand') ||
         trimmed.startsWith('\\renewcommand') ||
+        trimmed.startsWith('\\definecolor') ||
+        trimmed.startsWith('\\colorlet') ||
+        trimmed.startsWith('\\DeclareMathOperator') ||
         trimmed.startsWith('\\def') ||
         trimmed.startsWith('\\let') ||
         trimmed.startsWith('\\pgfplotsset') ||
@@ -494,6 +518,7 @@ async function compile(code: string, filesMap: Record<string, Uint8Array>): Prom
 
       if (inPreamble && isPreambleCommand) {
         preambleLines.push(line);
+        updateBraceDepth(line);
       } else {
         inPreamble = false;
         bodyLines.push(line);
@@ -594,7 +619,7 @@ self.addEventListener('message', (e: MessageEvent) => {
         const dvi = await compile(code, files);
         (
           self as unknown as { postMessage(message: unknown, transfer?: Transferable[]): void }
-        ).postMessage({ type: 'success', dvi }, [dvi.buffer]);
+        ).postMessage({ type: 'success', dvi, logs: texLogs.join('\n') }, [dvi.buffer]);
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : String(err);
         (

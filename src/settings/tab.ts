@@ -1,6 +1,6 @@
 import { App, PluginSettingTab, Setting, TextAreaComponent, setIcon } from 'obsidian';
 import LatexReferencer from 'main';
-import { NUMBER_STYLES } from './settings';
+import { NUMBER_STYLES, SEARCH_METHODS, LEAF_OPTIONS } from './settings';
 import { NoteSuggestModal } from '../ui/custom-notes/modal';
 import { setCssProps } from 'utils/obsidian';
 import { createDescWithDocs } from './docsLinks';
@@ -60,23 +60,23 @@ export class MathSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    const shellEl = containerEl.createDiv('TeXcore-settings-shell');
+    const shellEl = containerEl.createDiv('texcore-settings-shell');
 
     // Header
-    const headerEl = shellEl.createDiv('TeXcore-settings-header');
+    const headerEl = shellEl.createDiv('texcore-settings-header');
     headerEl.createEl('p', {
       text: t('settings.description'),
-      cls: 'TeXcore-settings-header-desc'
+      cls: 'texcore-settings-header-desc'
     });
 
     // Tabs & Search row
-    const tabsRowEl = shellEl.createDiv('TeXcore-settings-tabs-row');
-    const tabsEl = tabsRowEl.createDiv('TeXcore-settings-tabs');
+    const tabsRowEl = shellEl.createDiv('texcore-settings-tabs-row');
+    const tabsEl = tabsRowEl.createDiv('texcore-settings-tabs');
 
     TABS.forEach(tab => {
       const isActive = tab.id === this.activeTab;
       const button = tabsEl.createEl('button', {
-        cls: `full-calendar-settings-tab${isActive ? ' is-active' : ''}`,
+        cls: `texcore-settings-tab${isActive ? ' is-active' : ''}`,
         text: t(tab.labelKey)
       });
       button.type = 'button';
@@ -89,16 +89,16 @@ export class MathSettingTab extends PluginSettingTab {
     });
 
     // Search wrap
-    const searchWrapEl = tabsRowEl.createDiv('TeXcore-settings-search-wrap');
+    const searchWrapEl = tabsRowEl.createDiv('texcore-settings-search-wrap');
 
     const searchButtonEl = searchWrapEl.createEl('button', {
-      cls: 'clickable-icon TeXcore-settings-search-trigger'
+      cls: 'clickable-icon texcore-settings-search-trigger'
     });
     searchButtonEl.type = 'button';
     searchButtonEl.ariaLabel = 'Search settings';
     setIcon(searchButtonEl, 'search');
 
-    const inputWrapEl = searchWrapEl.createDiv('TeXcore-settings-search-input-wrap');
+    const inputWrapEl = searchWrapEl.createDiv('texcore-settings-search-input-wrap');
     setCssProps(inputWrapEl, {
       position: 'relative',
       width: this.searchExpanded || this.searchQuery ? '170px' : '0px',
@@ -107,14 +107,14 @@ export class MathSettingTab extends PluginSettingTab {
     });
 
     const searchInputEl = inputWrapEl.createEl('input', {
-      cls: 'TeXcore-settings-search-input'
+      cls: 'texcore-settings-search-input'
     });
     searchInputEl.type = 'text';
     searchInputEl.placeholder = 'Search settings...';
     searchInputEl.value = this.searchQuery;
 
     const clearButtonEl = inputWrapEl.createEl('button', {
-      cls: 'clickable-icon TeXcore-settings-search-clear'
+      cls: 'clickable-icon texcore-settings-search-clear'
     });
     clearButtonEl.type = 'button';
     clearButtonEl.ariaLabel = 'Clear search';
@@ -170,11 +170,18 @@ export class MathSettingTab extends PluginSettingTab {
     });
 
     // Content Panel
-    const contentEl = shellEl.createDiv('TeXcore-settings-content');
+    const contentEl = shellEl.createDiv('texcore-settings-content');
     this.renderSettingsContent(contentEl);
 
     // Footer
     this.renderFooter(shellEl);
+  }
+
+  hide(): void {
+    if (this.searchDebounceId !== null) {
+      window.clearTimeout(this.searchDebounceId);
+      this.searchDebounceId = null;
+    }
   }
 
   private renderSettingsContent(containerEl: HTMLElement): void {
@@ -184,10 +191,10 @@ export class MathSettingTab extends PluginSettingTab {
     if (!query) {
       const activeTab = TABS.find(t => t.id === this.activeTab);
       if (activeTab) {
-        const introEl = containerEl.createDiv('TeXcore-settings-category-intro');
+        const introEl = containerEl.createDiv('texcore-settings-category-intro');
         introEl.createEl('p', { text: t(activeTab.descKey) });
       }
-      const panelEl = containerEl.createDiv('TeXcore-settings-panel');
+      const panelEl = containerEl.createDiv('texcore-settings-panel');
       this.renderCategoryContent(this.activeTab, panelEl);
       return;
     }
@@ -196,12 +203,12 @@ export class MathSettingTab extends PluginSettingTab {
     for (const tab of TABS) {
       if (tab.id === 'changelog') continue; // Skip changelog in search filters
 
-      const sectionEl = containerEl.createDiv('TeXcore-settings-search-section');
-      const introEl = sectionEl.createDiv('TeXcore-settings-category-intro');
+      const sectionEl = containerEl.createDiv('texcore-settings-search-section');
+      const introEl = sectionEl.createDiv('texcore-settings-category-intro');
       new Setting(introEl).setName(t(tab.labelKey)).setHeading();
       introEl.createEl('p', { text: t(tab.descKey) });
 
-      const panelEl = sectionEl.createDiv('TeXcore-settings-panel');
+      const panelEl = sectionEl.createDiv('texcore-settings-panel');
       this.renderCategoryContent(tab.id, panelEl);
 
       const sectionHasMatches = this.applySearchFilter(panelEl, query);
@@ -213,7 +220,7 @@ export class MathSettingTab extends PluginSettingTab {
     }
 
     if (!hasAnyMatches) {
-      const emptyEl = containerEl.createDiv('TeXcore-settings-search-empty');
+      const emptyEl = containerEl.createDiv('texcore-settings-search-empty');
       emptyEl.createEl('p', { text: `No settings match "${query}".` });
     }
   }
@@ -251,7 +258,7 @@ export class MathSettingTab extends PluginSettingTab {
       )
       .addExtraButton(button => {
         button
-          .setIcon('gear')
+          .setIcon('settings')
           .setTooltip('Configure options')
           .onClick(() => {
             new SettingsGroupModal(this.app, 'Equation Numbering & Referencing', bodyEl =>
@@ -265,7 +272,7 @@ export class MathSettingTab extends PluginSettingTab {
       .setDesc('Configure triggers, autocompletion options, and rendering behaviors.')
       .addExtraButton(button => {
         button
-          .setIcon('gear')
+          .setIcon('settings')
           .setTooltip('Configure options')
           .onClick(() => {
             new SettingsGroupModal(this.app, 'Autocomplete & Search', bodyEl =>
@@ -352,6 +359,16 @@ export class MathSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         })
       );
+
+    new Setting(containerEl)
+      .setName('Insert space after equation link')
+      .setDesc('Automatically append a space after inserting an equation reference link.')
+      .addToggle(toggle =>
+        toggle.setValue(this.plugin.settings.insertSpace).onChange(async value => {
+          this.plugin.settings.insertSpace = value;
+          await this.plugin.saveSettings();
+        })
+      );
   }
 
   private renderDetailedAutocompleteSettings(containerEl: HTMLElement): void {
@@ -384,6 +401,68 @@ export class MathSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
+
+    new Setting(containerEl)
+      .setName('Maximum suggestions')
+      .setDesc('Maximum number of equations shown in autocomplete results.')
+      .addText(text =>
+        text.setValue(String(this.plugin.settings.suggestNumber)).onChange(async value => {
+          const num = parseInt(value, 10);
+          if (!Number.isNaN(num) && num > 0) {
+            this.plugin.settings.suggestNumber = num;
+            await this.plugin.saveSettings();
+          }
+        })
+      );
+
+    new Setting(containerEl)
+      .setName('Search method')
+      .setDesc('Choose between fuzzy matching and simple substring search.')
+      .addDropdown(dropdown => {
+        for (const method of SEARCH_METHODS) {
+          dropdown.addOption(method, method);
+        }
+        dropdown.setValue(this.plugin.settings.searchMethod).onChange(async value => {
+          this.plugin.settings.searchMethod = value as (typeof SEARCH_METHODS)[number];
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('Modifier key to jump')
+      .setDesc('Hold this modifier when confirming a suggestion to jump to the equation.')
+      .addDropdown(dropdown => {
+        for (const mod of ['Mod', 'Ctrl', 'Meta', 'Shift', 'Alt'] as const) {
+          dropdown.addOption(mod, mod);
+        }
+        dropdown.setValue(this.plugin.settings.modifierToJump).onChange(async value => {
+          this.plugin.settings.modifierToJump = value as typeof this.plugin.settings.modifierToJump;
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName('Show modifier instructions')
+      .setDesc('Display keyboard shortcut hints at the bottom of the suggestion popup.')
+      .addToggle(toggle =>
+        toggle.setValue(this.plugin.settings.showModifierInstruction).onChange(async value => {
+          this.plugin.settings.showModifierInstruction = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName('Default pane for jumping')
+      .setDesc('Choose where to open the target note when jumping from search.')
+      .addDropdown(dropdown => {
+        for (const opt of LEAF_OPTIONS) {
+          dropdown.addOption(opt, opt);
+        }
+        dropdown.setValue(this.plugin.settings.suggestLeafOption).onChange(async value => {
+          this.plugin.settings.suggestLeafOption = value as (typeof LEAF_OPTIONS)[number];
+          await this.plugin.saveSettings();
+        });
+      });
   }
 
   private renderDetailedZoteroSettings(containerEl: HTMLElement): void {
@@ -415,7 +494,7 @@ export class MathSettingTab extends PluginSettingTab {
   }
 
   private renderDetailedPdfSettings(containerEl: HTMLElement): void {
-    new Setting(containerEl).setName('Pdf export').setHeading();
+    new Setting(containerEl).setName('PDF export').setHeading();
 
     new Setting(containerEl)
       .setName('Add file name as title')
@@ -456,9 +535,9 @@ export class MathSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Generate tagged pdf')
+      .setName('Generate tagged PDF')
       .setDesc(
-        'Whether or not to generate a tagged (accessible) pdf. Defaults to false. As this property is experimental, the generated pdf may not adhere fully to pdf/ua and wcag standards.'
+        'Whether or not to generate a tagged (accessible) PDF. Defaults to false. As this property is experimental, the generated PDF may not adhere fully to PDF/UA and WCAG standards.'
       )
       .addToggle(toggle =>
         toggle.setValue(this.plugin.settings.generateTaggedPDF).onChange(async value => {
@@ -480,8 +559,8 @@ export class MathSettingTab extends PluginSettingTab {
     });
 
     new Setting(containerEl)
-      .setName('Pdf metadata')
-      .setDesc('Add frontMatter(title, author, keywords, subject creator, etc) to pdf metadata')
+      .setName('PDF metadata')
+      .setDesc('Add frontMatter(title, author, keywords, subject creator, etc) to PDF metadata')
       .addToggle(toggle =>
         toggle.setValue(this.plugin.settings.displayMetadata).onChange(async value => {
           this.plugin.settings.displayMetadata = value;
@@ -523,7 +602,7 @@ export class MathSettingTab extends PluginSettingTab {
     footerContentAreaSetting
       .setName('Footer template')
       .setDesc(
-        'Html template for the print footer. Should use the same format as the headerTemplate.'
+        'HTML template for the print footer. Should use the same format as the headerTemplate.'
       );
     const footerContentArea = new TextAreaComponent(footerContentAreaSetting.controlEl);
 
@@ -548,8 +627,8 @@ export class MathSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName('Select the css snippet that are not enabled')
-      .setDesc('Select the css snippet that are not enabled')
+      .setName('Select the CSS snippet that are not enabled')
+      .setDesc('Select the CSS snippet that are not enabled')
       .addToggle(cb => {
         cb.setValue(this.plugin.settings.enabledCss).onChange(async value => {
           this.plugin.settings.enabledCss = value;
@@ -611,11 +690,11 @@ export class MathSettingTab extends PluginSettingTab {
     }
 
     new Setting(containerEl)
-      .setName('Pdf export options')
-      .setDesc('Configure layout, templates, and rendering limits for pdf exports.')
+      .setName('PDF export options')
+      .setDesc('Configure layout, templates, and rendering limits for PDF exports.')
       .addExtraButton(button => {
         button
-          .setIcon('gear')
+          .setIcon('settings')
           .setTooltip('Configure options')
           .onClick(() => {
             new SettingsGroupModal(this.app, 'PDF Export Options', bodyEl =>
@@ -625,11 +704,11 @@ export class MathSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName('Tikzjax rendering')
+      .setName('TikZJax rendering')
       .setDesc('Configure TikZ rendering options and dark mode behavior.')
       .addExtraButton(button => {
         button
-          .setIcon('gear')
+          .setIcon('settings')
           .setTooltip('Configure options')
           .onClick(() => {
             new SettingsGroupModal(this.app, 'TikZJax Rendering Options', bodyEl =>
@@ -643,7 +722,7 @@ export class MathSettingTab extends PluginSettingTab {
       .setDesc('Configure Zotero search directories and automatic annotations cleanup.')
       .addExtraButton(button => {
         button
-          .setIcon('gear')
+          .setIcon('settings')
           .setTooltip('Configure options')
           .onClick(() => {
             new SettingsGroupModal(this.app, 'Zotero Cleanup Options', bodyEl =>
@@ -668,26 +747,29 @@ export class MathSettingTab extends PluginSettingTab {
         ])
       )
       .addButton(btn =>
-        btn.onClick(async () => {
-          if (!this.plugin.settings.customNoteHotkeys) {
-            this.plugin.settings.customNoteHotkeys = [];
-          }
-          this.plugin.settings.customNoteHotkeys.push({
-            id: Date.now().toString(),
-            notePath: '',
-            name: '',
-            hotkeyModifiers: ['Mod'],
-            hotkeyKey: ''
-          });
-          await this.plugin.saveSettings();
-          this.plugin.customNoteManager.registerCommands();
-          this.render();
-        })
+        btn
+          .setButtonText('Add hotkey')
+          .setCta()
+          .onClick(async () => {
+            if (!this.plugin.settings.customNoteHotkeys) {
+              this.plugin.settings.customNoteHotkeys = [];
+            }
+            this.plugin.settings.customNoteHotkeys.push({
+              id: Date.now().toString(),
+              notePath: '',
+              name: '',
+              hotkeyModifiers: ['Mod'],
+              hotkeyKey: ''
+            });
+            await this.plugin.saveSettings();
+            this.plugin.customNoteManager.registerCommands();
+            this.render();
+          })
       );
 
     const hotkeys = this.plugin.settings.customNoteHotkeys || [];
     hotkeys.forEach((item, index) => {
-      const hotkeyContainer = containerEl.createEl('div', {
+      const hotkeyContainer = containerEl.createDiv({
         cls: 'custom-note-hotkey-item'
       });
       setCssProps(hotkeyContainer, {
@@ -698,7 +780,7 @@ export class MathSettingTab extends PluginSettingTab {
         'background-color': 'var(--background-primary-alt)'
       });
 
-      const titleRow = hotkeyContainer.createEl('div');
+      const titleRow = hotkeyContainer.createDiv();
       setCssProps(titleRow, {
         display: 'flex',
         'justify-content': 'space-between',
@@ -850,8 +932,8 @@ export class MathSettingTab extends PluginSettingTab {
 
     new Setting(containerEl).setName('Debug').setHeading();
     new Setting(containerEl)
-      .setName('This is useful for troubleshooting.')
-      .setDesc('This is useful for troubleshooting.')
+      .setName('Enable debug logging')
+      .setDesc('Write detailed diagnostic logs to the developer console for troubleshooting.')
       .addToggle(cb => {
         cb.setValue(this.plugin.settings.debug).onChange(async value => {
           this.plugin.settings.debug = value;
@@ -871,27 +953,30 @@ export class MathSettingTab extends PluginSettingTab {
       .setName('Add new custom callout')
       .setDesc('Create a new custom callout style and shortcut command.')
       .addButton(btn =>
-        btn.onClick(async () => {
-          if (!this.plugin.settings.customCallouts) {
-            this.plugin.settings.customCallouts = [];
-          }
-          this.plugin.settings.customCallouts.push({
-            id: Date.now().toString(),
-            type: '',
-            title: '',
-            color: '219, 51, 96',
-            icon: '',
-            registerCommand: true
-          });
-          await this.plugin.saveSettings();
-          this.plugin.customCalloutManager.onLoad();
-          this.render();
-        })
+        btn
+          .setButtonText('Add callout')
+          .setCta()
+          .onClick(async () => {
+            if (!this.plugin.settings.customCallouts) {
+              this.plugin.settings.customCallouts = [];
+            }
+            this.plugin.settings.customCallouts.push({
+              id: Date.now().toString(),
+              type: '',
+              title: '',
+              color: '219, 51, 96',
+              icon: '',
+              registerCommand: true
+            });
+            await this.plugin.saveSettings();
+            this.plugin.customCalloutManager.refresh();
+            this.render();
+          })
       );
 
     const callouts = this.plugin.settings.customCallouts || [];
     callouts.forEach((item, index) => {
-      const calloutContainer = containerEl.createEl('div', {
+      const calloutContainer = containerEl.createDiv({
         cls: 'custom-callout-item'
       });
       setCssProps(calloutContainer, {
@@ -902,7 +987,7 @@ export class MathSettingTab extends PluginSettingTab {
         'background-color': 'var(--background-primary-alt)'
       });
 
-      const titleRow = calloutContainer.createEl('div');
+      const titleRow = calloutContainer.createDiv();
       setCssProps(titleRow, {
         display: 'flex',
         'justify-content': 'space-between',
@@ -924,7 +1009,7 @@ export class MathSettingTab extends PluginSettingTab {
         void (async () => {
           callouts.splice(index, 1);
           await this.plugin.saveSettings();
-          this.plugin.customCalloutManager.onLoad();
+          this.plugin.customCalloutManager.refresh();
           this.render();
         })();
       });
@@ -939,7 +1024,7 @@ export class MathSettingTab extends PluginSettingTab {
             .onChange(async value => {
               item.type = value;
               await this.plugin.saveSettings();
-              this.plugin.customCalloutManager.onLoad();
+              this.plugin.customCalloutManager.refresh();
             })
         );
 
@@ -959,7 +1044,7 @@ export class MathSettingTab extends PluginSettingTab {
 
       new Setting(calloutContainer)
         .setName('Callout color')
-        .setDesc('Color as rgb triplet (e.g. 219, 51, 96) or hex code (#db3360).')
+        .setDesc('Color as RGB triplet (e.g. 219, 51, 96) or hex code (#db3360).')
         .addText(text =>
           text
             .setPlaceholder('219, 51, 96 or #db3360')
@@ -1098,19 +1183,19 @@ export class MathSettingTab extends PluginSettingTab {
         }
 
         const itemEl = verContainer.createDiv(
-          `full-calendar-change-item full-calendar-change-type-${change.type}`
+          `texcore-change-item texcore-change-type-${change.type}`
         );
         itemEl.createDiv({
-          cls: 'full-calendar-change-icon',
+          cls: 'texcore-change-icon',
           text: emoji
         });
-        const contentWrap = itemEl.createDiv('change-content');
+        const contentWrap = itemEl.createDiv('texcore-change-content');
         contentWrap.createDiv({
-          cls: 'full-calendar-change-title',
+          cls: 'texcore-change-title',
           text: title
         });
         contentWrap.createDiv({
-          cls: 'full-calendar-change-description',
+          cls: 'texcore-change-description',
           text: desc
         });
       });
@@ -1118,34 +1203,34 @@ export class MathSettingTab extends PluginSettingTab {
   }
 
   private renderFooter(containerEl: HTMLElement): void {
-    const footerEl = containerEl.createDiv({ cls: 'full-calendar-settings-footer' });
+    const footerEl = containerEl.createDiv({ cls: 'texcore-settings-footer' });
     footerEl.createEl('p', {
       text: t('settings.footer.question'),
-      cls: 'full-calendar-settings-footer-text'
+      cls: 'texcore-settings-footer-text'
     });
 
-    const linksContainer = footerEl.createDiv({ cls: 'full-calendar-settings-footer-links' });
+    const linksContainer = footerEl.createDiv({ cls: 'texcore-settings-footer-links' });
 
     linksContainer.createEl('a', {
       text: t('settings.footer.supportOnKofi'),
       attr: {
         href: 'https://youfoundjk.github.io/TeXcore/donation/ko-fi'
       },
-      cls: 'full-calendar-settings-footer-link'
+      cls: 'texcore-settings-footer-link'
     });
     linksContainer.createEl('a', {
       text: t('settings.footer.suggestFeature'),
       attr: {
         href: 'https://github.com/YouFoundJK/TeXcore/discussions'
       },
-      cls: 'full-calendar-settings-footer-link'
+      cls: 'texcore-settings-footer-link'
     });
     linksContainer.createEl('a', {
       text: t('settings.footer.reportBug'),
       attr: {
         href: 'https://github.com/YouFoundJK/TeXcore/issues'
       },
-      cls: 'full-calendar-settings-footer-link'
+      cls: 'texcore-settings-footer-link'
     });
   }
 
@@ -1154,12 +1239,32 @@ export class MathSettingTab extends PluginSettingTab {
     const settingEls = Array.from(containerEl.querySelectorAll<HTMLElement>('.setting-item'));
 
     let visibleCount = 0;
+    let currentSectionHeading = '';
+
     settingEls.forEach(settingEl => {
+      if (settingEl.classList.contains('setting-item-heading')) {
+        currentSectionHeading = settingEl.textContent ?? '';
+        setCssProps(settingEl, { display: 'none' });
+        return;
+      }
+
       const titleEl = settingEl.querySelector<HTMLElement>('.setting-item-name');
       const descriptionEl = settingEl.querySelector<HTMLElement>('.setting-item-description');
       const title = titleEl?.textContent ?? '';
       const description = descriptionEl?.textContent ?? '';
-      const haystack = `${title} ${description}`.toLowerCase();
+
+      const inputValues = Array.from(
+        settingEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')
+      )
+        .map(el => el.value)
+        .join(' ');
+      const cardEl = settingEl.closest<HTMLElement>(
+        '.custom-callout-item, .custom-note-hotkey-item'
+      );
+      const cardTitle = cardEl?.querySelector('strong')?.textContent ?? '';
+
+      const haystack =
+        `${currentSectionHeading} ${cardTitle} ${title} ${description} ${inputValues}`.toLowerCase();
 
       const isMatch = tokens.every(token => haystack.includes(token));
       setCssProps(settingEl, { display: isMatch ? '' : 'none' });
@@ -1170,44 +1275,70 @@ export class MathSettingTab extends PluginSettingTab {
       }
     });
 
+    // Hide empty custom callout/hotkey cards and unrelated intro descriptions during search.
+    const cards = Array.from(
+      containerEl.querySelectorAll<HTMLElement>('.custom-callout-item, .custom-note-hotkey-item')
+    );
+    for (const card of cards) {
+      const hasVisibleChild = Array.from(card.querySelectorAll<HTMLElement>('.setting-item')).some(
+        el => el.style.display !== 'none'
+      );
+      setCssProps(card, { display: hasVisibleChild ? '' : 'none' });
+    }
+
+    const introParagraphs = Array.from(
+      containerEl.querySelectorAll<HTMLElement>('p.setting-item-description')
+    );
+    for (const p of introParagraphs) {
+      setCssProps(p, { display: 'none' });
+    }
+
     return visibleCount > 0;
   }
 
   private highlightSearchTokens(el: HTMLElement | null, tokens: string[]): void {
-    if (!el) return;
-    const rawText = el.textContent ?? '';
-    if (!rawText || tokens.length === 0) return;
-
+    if (!el || tokens.length === 0) return;
     const escapedTokens = tokens
       .filter(Boolean)
       .map(token => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     if (escapedTokens.length === 0) return;
 
     const regex = new RegExp(`(${escapedTokens.join('|')})`, 'gi');
-    const doc = window.activeDocument ?? window.document;
-    const fragment = doc.createDocumentFragment();
-    let lastIndex = 0;
-
-    for (const match of rawText.matchAll(regex)) {
-      const matchText = match[0];
-      const matchIndex = match.index ?? -1;
-      if (matchIndex < 0) continue;
-
-      if (matchIndex > lastIndex) {
-        fragment.append(rawText.slice(lastIndex, matchIndex));
+    const doc = el.ownerDocument;
+    // Walk ONLY text nodes so embedded <a> documentation links are NEVER destroyed!
+    const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      if (current.nodeType === Node.TEXT_NODE && current.textContent) {
+        textNodes.push(current as Text);
       }
-
-      const markEl = doc.createElement('mark');
-      markEl.textContent = matchText;
-      fragment.append(markEl);
-      lastIndex = matchIndex + matchText.length;
+      current = walker.nextNode();
     }
 
-    if (lastIndex < rawText.length) {
-      fragment.append(rawText.slice(lastIndex));
-    }
+    for (const node of textNodes) {
+      const rawText = node.textContent ?? '';
+      if (!regex.test(rawText)) continue;
+      regex.lastIndex = 0;
 
-    el.empty();
-    el.append(fragment);
+      const fragment = doc.createDocumentFragment();
+      let lastIndex = 0;
+      for (const match of rawText.matchAll(regex)) {
+        const matchText = match[0];
+        const matchIndex = match.index ?? -1;
+        if (matchIndex < 0) continue;
+        if (matchIndex > lastIndex) {
+          fragment.appendChild(doc.createTextNode(rawText.slice(lastIndex, matchIndex)));
+        }
+        const markEl = doc.createElement('mark');
+        markEl.textContent = matchText;
+        fragment.appendChild(markEl);
+        lastIndex = matchIndex + matchText.length;
+      }
+      if (lastIndex < rawText.length) {
+        fragment.appendChild(doc.createTextNode(rawText.slice(lastIndex)));
+      }
+      node.replaceWith(fragment);
+    }
   }
 }

@@ -18,6 +18,7 @@ import {
 } from '../src/utils/parse';
 
 import { splitIntoLines, insertAt } from '../src/utils/general';
+import type { PluginSettings } from '../src/settings/settings';
 import { App, TFile } from 'obsidian';
 
 describe('format.ts tests', () => {
@@ -64,7 +65,7 @@ describe('format.ts tests', () => {
     const dummyFile = {} as unknown as TempTFile;
     const settings = {
       eqNumberPrefix: 'Prefix-'
-    } as unknown;
+    } as unknown as Required<PluginSettings>;
     expect(getEqNumberPrefix(dummyApp, dummyFile, settings)).toBe('Prefix-');
   });
 });
@@ -184,5 +185,23 @@ S_{ij,\\chi}^{mn}(r) = (-1)^\\chi\\ 2\\pi \\sum_l \\begin{pmatrix} m & n & l \\\
     const match = findTopLevelEndEnvMatch(rowWithAlign);
     expect(match).not.toBeNull();
     expect(match?.matchText).toBe('\\end{align}');
+  });
+
+  it('Critical #2: findTikzBlockAtPos strips callout prefixes and records calloutPrefix', async () => {
+    const { Text } = await import('@codemirror/state');
+    const { findTikzBlockAtPos } = await import('../src/utils/cm-utils');
+    const doc = Text.of([
+      '> [!note]',
+      '> ```tikz',
+      '> \\begin{tikzpicture}',
+      '> \\draw (0,0) -- (1,1);',
+      '> \\end{tikzpicture}',
+      '> ```'
+    ]);
+    const pos = doc.line(3).from + 3;
+    const range = findTikzBlockAtPos(doc, pos);
+    expect(range).not.toBeNull();
+    expect(range?.calloutPrefix).toBe('> ');
+    expect(range?.source).toBe('\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}');
   });
 });

@@ -347,5 +347,21 @@ describe('Table Cell Merge Engine & HTML Table Model', () => {
         endCol: 1
       });
     });
+
+    test('H8: parseHtmlTable handles <br> across multiple display math cells and currency $5 safely', () => {
+      const html = [
+        '<table>',
+        '  <tr><td>$$a + b <br> c = d$$</td><td>$$<br>x = 1$$</td></tr>',
+        '  <tr><td>Cost is $5 and $x < y$</td><td>OK</td></tr>',
+        '</table>'
+      ].join('\n');
+
+      const grid = parseHtmlTable(html)!;
+      expect(grid).not.toBeNull();
+      expect(grid.slots[0][1].cell.content).not.toContain('&lt;br&gt;');
+      expect(grid.slots[1][0].cell.content).toContain('Cost is $5');
+      expect(grid.slots[1][0].cell.content).toContain('x');
+      expect(grid.slots[1][0].cell.content).toContain('y');
+    });
   });
 });

@@ -1,4 +1,11 @@
-import { computeLineStarts, getCalloutPrefix, findDisplayMathBlocks } from './parse';
+import {
+  cleanMathBrTags,
+  computeLineStarts,
+  getCalloutPrefix,
+  findDisplayMathBlocks
+} from './parse';
+
+export { cleanMathBrTags };
 
 /**
  * Checks and fixes broken math blocks inside callouts.
@@ -70,18 +77,4 @@ export function checkAndFixCalloutMath(content: string): string | null {
 
   if (!changed) return null;
   return newLines.join(lineEnding);
-}
-
-/**
- * Cleans illegal HTML <br> tags from inside LaTeX math expressions for DOM rendering.
- */
-export function cleanMathBrTags(mathText: string): string {
-  if (!mathText) return mathText;
-
-  const brRegex = /<\s*b\s*r\s*\/?\s*>|&lt;\s*b\s*r\s*\/?\s*&gt;/gi;
-  if (!brRegex.test(mathText)) {
-    return mathText;
-  }
-
-  return mathText.replace(brRegex, ' ').replace(/[ \t]{2,}/g, ' ');
 }

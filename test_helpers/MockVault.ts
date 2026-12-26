@@ -54,6 +54,10 @@ export class MockVault implements Vault {
     return 'Mock Vault';
   }
 
+  getConfig(_key: string): unknown {
+    return undefined;
+  }
+
   getAllLoadedFiles(): TAbstractFile[] {
     return [this.root, ...collectChildren(this.root)];
   }

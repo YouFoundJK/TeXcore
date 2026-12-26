@@ -112,8 +112,9 @@ export class MockApp implements App {
   fileManager: FileManager = {} as FileManager;
   metadataCache: MetadataCache;
   vault: MockVault;
-  plugins: unknown = {};
-  internalPlugins: unknown = {};
+  plugins: App['plugins'] = {} as App['plugins'];
+  internalPlugins: App['internalPlugins'] = {} as App['internalPlugins'];
+  commands: App['commands'] = {} as App['commands'];
   isDarkMode(): boolean {
     return false;
   }

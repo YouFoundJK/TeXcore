@@ -87,13 +87,15 @@ function cleanDoubleDollarSymbols(input: string): string {
   return input.replace(/\$\$/g, '$');
 }
 
+import { stripCalloutPrefix } from 'utils/parse';
+
 function cleanInlineDoubleDollarSymbols(input: string): string {
   const lines = input.split(/\r?\n/);
   const processedLines = lines.map(line => {
-    const trimmed = line.trim();
+    const trimmed = stripCalloutPrefix(line).trim();
     const isBlockEquation =
-      trimmed === '$$' ||
-      (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 2);
+      /^\$\$(?:\s*\^[\w.-]+)?$/.test(trimmed) ||
+      (trimmed.startsWith('$$') && /\$\$(?:\s*\^[\w.-]+)?$/.test(trimmed) && trimmed.length > 2);
     if (isBlockEquation) {
       return line;
     }

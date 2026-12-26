@@ -13,20 +13,14 @@ export class SettingsGroupModal extends Modal {
   onOpen() {
     const { contentEl } = this;
     contentEl.empty();
-    this.modalEl.addClass('ofc-settings-modal-wide');
+    this.setTitle(this.modalTitle);
+    this.modalEl.addClass('texcore-settings-modal-wide');
 
-    const shellEl = contentEl.createDiv('ofc-settings-modal-shell');
-
-    // Header
-    const headerEl = shellEl.createDiv('modal-header');
-    headerEl.createEl('h2', { text: this.modalTitle });
-
-    // Body
-    const bodyEl = shellEl.createDiv('ofc-settings-modal-body');
+    const shellEl = contentEl.createDiv('texcore-settings-modal-shell');
+    const bodyEl = shellEl.createDiv('texcore-settings-modal-body');
     this.onRender(bodyEl);
 
-    // Footer
-    const footerEl = shellEl.createDiv('ofc-settings-modal-footer');
+    const footerEl = shellEl.createDiv('texcore-settings-modal-footer');
     new ButtonComponent(footerEl)
       .setButtonText('Close')
       .setCta()

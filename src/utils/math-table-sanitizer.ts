@@ -1,10 +1,11 @@
 /**
  * Sanitizes LaTeX math strings specifically within Markdown table cells.
- * Resolves HTML <br> tags, line-breaks inside environments, MathJax 4 label placement,
- * and handles re-rendering of MathJax error elements and surgical DOM pruning of < b r > glyphs.
+ * Resolves HTML `<br>` tags, line-breaks inside environments, MathJax 4 label placement,
+ * and re-renders MathJax error elements caused by table markup.
  */
 
 import { renderMath, finishRenderMath } from 'obsidian';
+import { MATH_BR_DETECT_REGEX, hasMathBrTag } from 'utils/parse';
 import { logDebug } from './logger';
 
 export interface SanitizedMathResult {
@@ -16,7 +17,7 @@ export interface SanitizedMathResult {
   labelId: string | null;
 }
 
-const BR_REGEX = /<\s*b\s*r\s*\/?\s*>|&lt;\s*b\s*r\s*\/?\s*&gt;/gi;
+const BR_GLOBAL_SOURCE = MATH_BR_DETECT_REGEX.source;
 const LABEL_REGEX = /\\label\{([^{}]+)\}/;
 
 /**
@@ -31,60 +32,50 @@ export function sanitizeTableMath(rawMath: string): SanitizedMathResult {
   const original = text;
 
   // 1. Extract label if present
-  let labelId: string | null = null;
-  const labelMatch = text.match(LABEL_REGEX);
-  if (labelMatch) {
-    labelId = labelMatch[1].trim();
-  }
+  const initialLabelMatch = text.match(LABEL_REGEX);
+  const labelId = initialLabelMatch ? initialLabelMatch[1].trim() : null;
 
   // 2. Check if math uses an environment like \begin{align}, \begin{aligned}, etc.
   const hasBeginEnv = /\\begin\{([a-zA-Z*]+)\}/.test(text);
 
   if (hasBeginEnv) {
-    // When inside an environment:
-    // Strip <br> immediately preceding \begin{...}
-    text = text.replace(new RegExp(`^(\\s*(${BR_REGEX.source})\\s*)+`, 'gi'), '');
-
-    // Strip <br> immediately after \begin{...}
+    text = text.replace(new RegExp(`^(\\s*(?:${BR_GLOBAL_SOURCE})\\s*)+`, 'gi'), '');
     text = text.replace(
-      /(\\begin\{[a-zA-Z*]+\})\s*(?:<\s*b\s*r\s*\/?\s*>|&lt;\s*b\s*r\s*\/?\s*&gt;)+/gi,
+      new RegExp(`(\\\\begin\\{[a-zA-Z*]+\\})\\s*(?:${BR_GLOBAL_SOURCE})+`, 'gi'),
       '$1 '
     );
-
-    // Strip <br> immediately preceding \end{...}
     text = text.replace(
-      /(?:<\s*b\s*r\s*\/?\s*>|&lt;\s*b\s*r\s*\/?\s*&gt;)+\s*(\\end\{[a-zA-Z*]+\})/gi,
+      new RegExp(`(?:${BR_GLOBAL_SOURCE})+\\s*(\\\\end\\{[a-zA-Z*]+\\})`, 'gi'),
       ' $1'
     );
+    text = text.replace(new RegExp(`(\\\\\\\\)\\s*(?:${BR_GLOBAL_SOURCE})+`, 'gi'), '$1\n');
+    text = text.replace(new RegExp(BR_GLOBAL_SOURCE, 'gi'), ' ');
 
-    // Replace internal \\ followed by <br> with just \\
-    text = text.replace(/(\\\\)\s*(?:<\s*b\s*r\s*\/?\s*>|&lt;\s*b\s*r\s*\/?\s*&gt;)+/gi, '$1\n');
-
-    // Any remaining standalone <br> inside environments that were meant to be row breaks
-    text = text.replace(BR_REGEX, ' ');
-
-    // Ensure \label is placed INSIDE before \end{...} rather than trailing outside
-    if (labelMatch) {
-      const labelStr = labelMatch[0];
-      const allEndMatches = Array.from(text.matchAll(/\\end\{([a-zA-Z*]+)\}/g));
-      const endMatch = allEndMatches[allEndMatches.length - 1];
-      if (endMatch && endMatch.index !== undefined && (labelMatch.index ?? 0) > endMatch.index) {
-        // Label was outside \end - move it inside before outermost \end
-        text = text.replace(labelStr, '');
+    // Re-match ALL \label{...} AFTER <br> stripping so indices are never stale,
+    // and relocate every label appearing after the outermost \end{...} inside it.
+    const allEndMatches = Array.from(text.matchAll(/\\end\{([a-zA-Z*]+)\}/g));
+    const endMatch = allEndMatches[allEndMatches.length - 1];
+    if (endMatch && endMatch.index !== undefined) {
+      const trailingLabels = Array.from(text.matchAll(/\\label\{[^{}]+\}/g)).filter(
+        m => m.index !== undefined && m.index > (endMatch.index ?? 0)
+      );
+      if (trailingLabels.length > 0) {
+        const labelStrs = trailingLabels.map(m => m[0]);
+        for (const labelStr of labelStrs) {
+          text = text.replace(labelStr, '');
+        }
         const endPos = text.lastIndexOf(endMatch[0]);
-        text = `${text.substring(0, endPos).trimEnd()} ${labelStr} ${text.substring(endPos)}`;
+        if (endPos !== -1) {
+          text = `${text.substring(0, endPos).trimEnd()} ${labelStrs.join(' ')} ${text.substring(endPos)}`;
+        }
       }
     }
   } else {
-    // Single row or simple equation without align environment
-    // Strip leading and trailing <br>
-    text = text.replace(new RegExp(`^(\\s*(${BR_REGEX.source})\\s*)+`, 'gi'), '');
-    text = text.replace(new RegExp(`(\\s*(${BR_REGEX.source})\\s*)+$`, 'gi'), '');
-    // Replace internal <br> with space
-    text = text.replace(BR_REGEX, ' ');
+    text = text.replace(new RegExp(`^(\\s*(?:${BR_GLOBAL_SOURCE})\\s*)+`, 'gi'), '');
+    text = text.replace(new RegExp(`(\\s*(?:${BR_GLOBAL_SOURCE})\\s*)+$`, 'gi'), '');
+    text = text.replace(new RegExp(BR_GLOBAL_SOURCE, 'gi'), ' ');
   }
 
-  // Normalize excessive whitespace
   text = text.replace(/[ \t]{2,}/g, ' ').trim();
 
   return {
@@ -94,9 +85,6 @@ export function sanitizeTableMath(rawMath: string): SanitizedMathResult {
   };
 }
 
-/**
- * Resets MathJax 4 internal label registry and configures it to ignore duplicate labels.
- */
 interface MathJaxJaxInput {
   parseOptions?: {
     options?: { ignoreDuplicateLabels?: boolean };
@@ -120,13 +108,15 @@ interface GlobalMathJax {
   };
 }
 
-export function resetMathJaxLabels(): void {
-  if (typeof window === 'undefined') return;
-  const anyWindow = window as unknown as {
-    MathJax?: GlobalMathJax;
-  };
+/**
+ * Resets MathJax 4 internal label registry and configures it to ignore duplicate labels.
+ * Accepts an optional target `Window` for multi-window popout safety.
+ */
+export function resetMathJaxLabels(targetWin?: Window | null): void {
+  const win = targetWin ?? (typeof window !== 'undefined' ? window : null);
+  if (!win) return;
 
-  const mj = anyWindow.MathJax;
+  const mj = (win as unknown as { MathJax?: GlobalMathJax }).MathJax;
   if (!mj) return;
 
   try {
@@ -171,75 +161,8 @@ export function resetMathJaxLabels(): void {
 }
 
 /**
- * Surgically prunes MathJax-rendered < b r > glyph sequences in both MathJax 3 and MathJax 4 DOM structures.
- */
-export function pruneMathBrGlyphs(container: HTMLElement): void {
-  if (!container) return;
-
-  // 1. MathJax 4: <mjx-mo>&lt;</mjx-mo><mjx-mi>b</mjx-mi><mjx-mi>r</mjx-mi><mjx-mo>&gt;</mjx-mo>
-  //    MathJax 3: mjx-c[c="3C"], mjx-c.mjx-c3C
-  const openCandidates = container.querySelectorAll<HTMLElement>(
-    'mjx-mo, mjx-c[c="3C"], mjx-c.mjx-c3C'
-  );
-
-  openCandidates.forEach(candidate => {
-    const moOpen =
-      candidate.tagName.toLowerCase() === 'mjx-mo'
-        ? candidate
-        : candidate.closest<HTMLElement>('mjx-mo');
-    if (!moOpen) return;
-
-    const isOpen =
-      moOpen.textContent?.trim() === '<' ||
-      moOpen.querySelector('mjx-c[c="3C"], .mjx-c3C') !== null;
-    if (!isOpen) return;
-
-    const bEl = moOpen.nextElementSibling as HTMLElement | null;
-    const rEl = bEl?.nextElementSibling as HTMLElement | null;
-    const moClose = rEl?.nextElementSibling as HTMLElement | null;
-
-    if (bEl && rEl && moClose) {
-      const bText = bEl.textContent?.trim() || '';
-      const bHTML = bEl.innerHTML || '';
-      const isB = bText === 'b' || bHTML.includes('1D44F') || bHTML.includes('c1D44F');
-
-      const rText = rEl.textContent?.trim() || '';
-      const rHTML = rEl.innerHTML || '';
-      const isR = rText === 'r' || rHTML.includes('1D45F') || rHTML.includes('c1D45F');
-
-      const closeText = moClose.textContent?.trim() || '';
-      const closeHTML = moClose.innerHTML || '';
-      const isCloseGt =
-        closeText === '>' ||
-        closeHTML.includes('3E') ||
-        closeHTML.includes('c3E') ||
-        moClose.textContent?.trim() === '>';
-
-      if (isB && isR && isCloseGt) {
-        moOpen.remove();
-        bEl.remove();
-        rEl.remove();
-        moClose.remove();
-      }
-    }
-  });
-
-  // 2. Remove entire MathJax rows/cells whose only content is <br>
-  const cells = container.querySelectorAll<HTMLElement>('mjx-mtd, mjx-mtr');
-  cells.forEach(cell => {
-    const text = (cell.textContent || '').trim().replace(/\s+/g, '').toLowerCase();
-    if (text === '<br>' || text === '<br/>') {
-      if (cell.tagName.toLowerCase() === 'mjx-mtr') {
-        cell.remove();
-      } else {
-        cell.innerHTML = '';
-      }
-    }
-  });
-}
-
-/**
- * Detects and re-renders MathJax error boxes (<mjx-merror>) that failed due to <br> or invalid label syntax.
+ * Detects and re-renders MathJax error boxes (<mjx-merror>) that failed due to `<br>`
+ * or invalid label placement inside tables.
  */
 export function fixTableMerrors(container: HTMLElement): void {
   if (!container) return;
@@ -248,6 +171,8 @@ export function fixTableMerrors(container: HTMLElement): void {
     'mjx-merror, [data-mjx-error], .mjx-error'
   );
   if (merrors.length === 0) return;
+
+  const win = container.ownerDocument.defaultView;
 
   for (const merror of Array.from(merrors)) {
     if (
@@ -262,7 +187,6 @@ export function fixTableMerrors(container: HTMLElement): void {
 
     const sanitized = sanitizeTableMath(rawLatex);
     if (!sanitized.cleanLatex || !sanitized.wasModified) {
-      // Mark legitimate syntax errors so they are not repeatedly re-rendered in mutation loops
       merror.setAttribute('data-obsitex-cleaned', 'true');
       continue;
     }
@@ -270,10 +194,13 @@ export function fixTableMerrors(container: HTMLElement): void {
     const mjxContainer = merror.closest<HTMLElement>('mjx-container');
     const targetParent = mjxContainer?.parentElement || merror.parentElement;
     if (!targetParent) continue;
+    const isDisplay =
+      mjxContainer?.getAttribute('display') === 'true' ||
+      Boolean(merror.closest('.math-block, mjx-container[display="true"]'));
 
     try {
-      resetMathJaxLabels();
-      const newMathEl = renderMath(sanitized.cleanLatex, true);
+      resetMathJaxLabels(win);
+      const newMathEl = renderMath(sanitized.cleanLatex, isDisplay);
       newMathEl.setAttribute('data-obsitex-cleaned', 'true');
 
       if (mjxContainer) {
@@ -301,12 +228,15 @@ export function fixTableMerrors(container: HTMLElement): void {
 }
 
 /**
- * Detects and cleanly re-renders MathJax containers that contain <br> or &lt;br&gt; in their LaTeX source.
+ * Detects and cleanly re-renders MathJax containers inside tables whose LaTeX source
+ * contains `<br>` or `&lt;br&gt;`.
  */
 export function fixTableMathWithBr(container: HTMLElement): void {
   if (!container) return;
 
   const mathContainers = container.querySelectorAll<HTMLElement>('mjx-container, .math');
+  const win = container.ownerDocument.defaultView;
+
   for (const el of Array.from(mathContainers)) {
     if (
       el.getAttribute('data-obsitex-cleaned') === 'true' ||
@@ -323,19 +253,20 @@ export function fixTableMathWithBr(container: HTMLElement): void {
       el.getAttribute('data-latex') ||
       '';
 
-    if (
-      rawLatex &&
-      (rawLatex.includes('<br>') || rawLatex.includes('&lt;br&gt;') || BR_REGEX.test(rawLatex))
-    ) {
+    if (hasMathBrTag(rawLatex)) {
       const sanitized = sanitizeTableMath(rawLatex);
       if (sanitized.wasModified && sanitized.cleanLatex) {
         const targetToReplace = el.closest<HTMLElement>('mjx-container') || el;
         const targetParent = targetToReplace.parentElement;
         if (!targetParent) continue;
+        const isDisplay =
+          targetToReplace.getAttribute('display') === 'true' ||
+          targetToReplace.classList.contains('math-block') ||
+          Boolean(targetToReplace.closest('.math-block, mjx-container[display="true"]'));
 
         try {
-          resetMathJaxLabels();
-          const newMathEl = renderMath(sanitized.cleanLatex, true);
+          resetMathJaxLabels(win);
+          const newMathEl = renderMath(sanitized.cleanLatex, isDisplay);
           newMathEl.setAttribute('data-obsitex-cleaned', 'true');
           targetToReplace.replaceWith(newMathEl);
 
@@ -359,19 +290,72 @@ export function fixTableMathWithBr(container: HTMLElement): void {
 }
 
 /**
+ * Prunes raw `< b r >` glyph sequences produced by MathJax 3 or MathJax 4 when
+ * Obsidian's table parser injects HTML `<br>` inside math cells without `data-latex`.
+ * Must only be invoked on table elements (`td`, `th`, `table`), never prose math.
+ */
+export function pruneMathBrGlyphs(container: HTMLElement): void {
+  if (!container) return;
+
+  const mathContainers = container.querySelectorAll<HTMLElement>('mjx-container, .math');
+  for (const mathEl of Array.from(mathContainers)) {
+    if (
+      mathEl.getAttribute('data-obsitex-cleaned') === 'true' ||
+      mathEl.closest('[data-obsitex-cleaned="true"]')
+    ) {
+      continue;
+    }
+
+    const targets = mathEl.querySelectorAll<HTMLElement>('mjx-math, mjx-mrow');
+    const parents = targets.length > 0 ? Array.from(targets) : [mathEl];
+    if (!parents.includes(mathEl)) {
+      parents.push(mathEl);
+    }
+
+    for (const parent of parents) {
+      const children = Array.from(parent.children);
+      const toRemove: Element[] = [];
+
+      for (let i = 0; i <= children.length - 4; i++) {
+        const c0 = children[i];
+        const c1 = children[i + 1];
+        const c2 = children[i + 2];
+        const c3 = children[i + 3];
+
+        const isLt =
+          (c0.tagName.toLowerCase() === 'mjx-mo' && c0.textContent?.trim() === '<') ||
+          Boolean(c0.querySelector('mjx-c[c="3C"]'));
+        const isB =
+          (c1.tagName.toLowerCase() === 'mjx-mi' && c1.textContent?.trim() === 'b') ||
+          Boolean(c1.querySelector('.mjx-c1D44F'));
+        const isR =
+          (c2.tagName.toLowerCase() === 'mjx-mi' && c2.textContent?.trim() === 'r') ||
+          Boolean(c2.querySelector('.mjx-c1D45F'));
+        const isGt =
+          (c3.tagName.toLowerCase() === 'mjx-mo' && c3.textContent?.trim() === '>') ||
+          Boolean(c3.querySelector('mjx-c[c="3E"]'));
+
+        if (isLt && isB && isR && isGt) {
+          toRemove.push(c0, c1, c2, c3);
+          i += 3;
+        }
+      }
+
+      for (const node of toRemove) {
+        node.remove();
+      }
+    }
+  }
+}
+
+/**
  * Comprehensive fixer for table math elements.
- * Runs error recovery, clean LaTeX re-rendering for <br>-contaminated math,
- * and fallback surgical glyph pruning.
+ * Scoped strictly to table containers so non-table expressions like `$a < br > c$`
+ * are never touched.
  */
 export function fixMathInTableElement(container: HTMLElement): void {
   if (!container) return;
-
-  // 1. Recover any MathJax syntax errors (<mjx-merror>) caused by table markup
   fixTableMerrors(container);
-
-  // 2. Re-render any math elements whose LaTeX source contains <br>
   fixTableMathWithBr(container);
-
-  // 3. Fallback surgical prune for any stray rendered < b r > glyphs
   pruneMathBrGlyphs(container);
 }

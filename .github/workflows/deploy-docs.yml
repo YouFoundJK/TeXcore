@@ -5,13 +5,33 @@ on:
     branches:
       - master
       - main
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
     paths:
       - 'docs/**'
-      - 'mkdocs.yml'
+      - 'tools/build_docs.py'
+      - 'tools/docs/**'
+      - 'manifest-beta.json'
       - 'requirements.txt'
+      - 'mkdocs.yml'
+      - '.github/workflows/deploy-docs.yml'
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      rebuild_stable:
+        description: 'Force rebuild of Stable docs in addition to Beta'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: true
 
 jobs:
   deploy:
@@ -20,6 +40,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Set up Python
@@ -34,8 +55,7 @@ jobs:
           key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
 
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
+        run: pip install -r requirements.txt
 
       - name: Cache git-committers
         uses: actions/cache@v4
@@ -45,10 +65,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-git-committers-
 
-      - name: Build MkDocs site
+      - name: Fetch existing gh-pages snapshot (if present)
+        run: git fetch origin gh-pages:refs/remotes/origin/gh-pages --depth=1 || true
+
+      - name: Build Stable + Beta MkDocs site
         env:
           MKDOCS_GIT_COMMITTERS_APIKEY: ${{ secrets.GITHUB_TOKEN }}
-        run: mkdocs build
+        run: |
+          python tools/build_docs.py \
+            --mode auto \
+            --output-dir site \
+            --gh-pages-ref origin/gh-pages \
+            --event-name "${{ github.event_name }}" \
+            --git-ref "${{ github.ref }}" \
+            --force-stable "${{ inputs.rebuild_stable || 'false' }}"
 
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4

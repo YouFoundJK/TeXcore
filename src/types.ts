@@ -12,14 +12,17 @@ export interface EquationBlock {
   // Equation-specific properties
   $mathText: string;
   $manualTag: string | null;
+  $legacyNumericTag?: string | null;
+  $isStarredTag?: boolean;
   $label?: string;
   $display?: string;
 
   // Properties added during processing
   $printName: string | null;
   $refName: string | null;
+  $ordinal?: number;
   $index?: number;
-  $subIndices?: Set<number>; // Add this line
+  $subIndices?: Set<number>;
   $supplementAlias?: string;
   $isSupplement?: boolean;
 }

@@ -32,7 +32,7 @@
 // Token type tags — for structural decisions
 // ---------------------------------------------------------------------------
 
-import { isEscapedAt } from 'utils/parse';
+import { getCalloutPrefix, isEscapedAt, stripCalloutPrefix, TOP_LEVEL_EQ_ENVS } from 'utils/parse';
 
 type TokenKind =
   | 'text' // ordinary content (commands, symbols, letters, digits)
@@ -88,7 +88,7 @@ function tokenise(content: string): Token[] {
 
     // Within the math part of the line, scan for \begin{}, \end{}, and \\ row breaks.
     // Everything between them is `text`.
-    const LINE_TOKEN_RE = /\\begin\{([^}]*)\}|\\end\{([^}]*)\}|(\\\\(?:\s*\[[^\]]*\])?)/g;
+    const LINE_TOKEN_RE = /\\begin\{([^}]*)\}|\\end\{([^}]*)\}|(\\\\(?:[ \t]*\[[^\]]*\])?)/g;
 
     let lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -234,20 +234,50 @@ function normaliseSpaces(s: string): string {
  * last content token, separated by a single space).
  */
 function hoistTag(s: string): string {
-  // Match \tag{...} potentially on its own line at the end (outside % comments)
-  const tagRe = /\n?\s*(\\tag\{[^}]*\})\s*$/;
+  // Match \tag{...} or \tag*{...} potentially on its own line at the end.
+  const tagRe = /\n?[ \t]*(\\tag\*?\{[^}]*\})[ \t]*$/;
   const m = s.match(tagRe);
   if (!m || m.index === undefined) return s;
-  const lineStart = s.lastIndexOf('\n', m.index) + 1;
+
+  // When m[0] starts with '\n', check the line BEFORE that newline for unescaped '%'.
+  const checkIdx = m.index > 0 && s[m.index] === '\n' ? m.index - 1 : m.index;
+  const lineStart = s.lastIndexOf('\n', checkIdx) + 1;
   const beforeOnLine = s.slice(lineStart, m.index);
   for (let i = 0; i < beforeOnLine.length; i++) {
     if (beforeOnLine[i] === '%' && !isEscapedAt(beforeOnLine, i)) {
       return s;
     }
   }
-  const tag = m[1];
+
   const body = s.slice(0, m.index).trimEnd();
-  return `${body} ${tag}`;
+  if (!body) return s;
+
+  const bodyLines = body.split('\n');
+  // Walk backwards past trailing pure-comment lines (such as `% id: eq-...`) so \tag
+  // is never appended onto a `%` comment line.
+  let targetIdx = bodyLines.length - 1;
+  while (targetIdx >= 0 && bodyLines[targetIdx].trimStart().startsWith('%')) {
+    targetIdx--;
+  }
+  if (targetIdx < 0) {
+    return s;
+  }
+
+  const targetLine = bodyLines[targetIdx];
+  for (let i = 0; i < targetLine.length; i++) {
+    if (targetLine[i] === '%' && !isEscapedAt(targetLine, i)) {
+      return s;
+    }
+  }
+
+  // Never hoist \tag{...} after \end{align}/\end{gather}/etc. (invalid LaTeX/MathJax!).
+  const endMatch = targetLine.trimEnd().match(/\\end\{\s*([a-zA-Z*]+)\s*\}$/);
+  if (endMatch && TOP_LEVEL_EQ_ENVS.has(endMatch[1])) {
+    return s;
+  }
+
+  bodyLines[targetIdx] = `${targetLine.trimEnd()} ${m[1]}`;
+  return bodyLines.join('\n');
 }
 
 /** Strip leading/trailing blank lines from the block inner content. */
@@ -282,17 +312,58 @@ export function formatMathContent(inner: string): string {
  * and any trailing Obsidian block ID (`^blockid`).
  */
 export function formatMathBlock(block: string): string {
-  // Capture optional trailing block ID: `$$ ^eq-abc123` or `$$^eq-abc123`
-  const blockIdMatch = block.match(/\$\$\s*(\^[^\s\n]+)\s*$/m);
+  const rawLines = block.split(/\r?\n/);
+
+  // Detect callout prefix from opening/inner lines so `> $$ ... > $$` never gets
+  // corrupted into `> a > + > b >`.
+  const openingPrefix = getCalloutPrefix(rawLines[0] ?? '');
+  let innerPrefix = '';
+  let strippedBlock: string;
+
+  if (openingPrefix) {
+    // Form A: block includes leading callout prefix on line 0 (`> $$\n> a\n> $$`).
+    strippedBlock = rawLines.map(line => stripCalloutPrefix(line)).join('\n');
+  } else if (rawLines.length > 1) {
+    // Form B: findDisplayMathBlocks sliced starting at `$$` after `> ` on line 0,
+    // so tail lines (`rawLines[1..]`) still carry the callout prefix.
+    const firstTailWithPrefix = rawLines.slice(1).find(line => getCalloutPrefix(line).length > 0);
+    if (firstTailWithPrefix) {
+      innerPrefix = getCalloutPrefix(firstTailWithPrefix);
+      strippedBlock = [
+        rawLines[0],
+        ...rawLines.slice(1).map(line => stripCalloutPrefix(line))
+      ].join('\n');
+    } else {
+      strippedBlock = rawLines.join('\n');
+    }
+  } else {
+    strippedBlock = rawLines.join('\n');
+  }
+
+  // Capture optional trailing block ID on the closing $$ line only (horizontal whitespace only,
+  // no /m flag so pre-superscript math like `$$\n^2_1\text{H}\n$$` is never mistaken for a block ID!).
+  const blockIdMatch = strippedBlock.match(/\$\$[ \t]*(\^[^\s\r\n]+)[ \t]*$/);
   const blockId = blockIdMatch ? ` ${blockIdMatch[1]}` : '';
 
-  // Strip outer `$$` delimiters (and block id)
-  let inner = block;
-  inner = inner.replace(/^\s*\$\$\s*/, ''); // opening $$
-  inner = inner.replace(/\$\$\s*(\^[^\s\n]+)?\s*$/, ''); // closing $$ (+blockid)
+  let inner = strippedBlock;
+  inner = inner.replace(/^[ \t]*\$\$[ \t]*\r?\n?/, '');
+  inner = inner.replace(/\$\$[ \t]*(?:\^[^\s\r\n]+)?[ \t]*$/, '');
 
   const formatted = formatMathContent(inner);
-  if (!formatted) return block; // don't touch if we got nothing
+  if (!formatted) return block;
 
-  return `$$\n${formatted}\n$$${blockId}`;
+  const rebuilt = `$$\n${formatted}\n$$${blockId}`;
+  if (openingPrefix) {
+    return rebuilt
+      .split('\n')
+      .map(line => `${openingPrefix}${line}`)
+      .join('\n');
+  }
+  if (innerPrefix) {
+    return rebuilt
+      .split('\n')
+      .map((line, idx) => (idx === 0 ? line : `${innerPrefix}${line}`))
+      .join('\n');
+  }
+  return rebuilt;
 }

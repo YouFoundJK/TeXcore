@@ -6,7 +6,8 @@ import {
   Setting,
   TFile,
   TFolder,
-  loadPdfJs
+  loadPdfJs,
+  normalizePath
 } from 'obsidian';
 import { PageSize } from 'features/export-pdf/constant';
 import LatexReferencer from 'main';
@@ -20,10 +21,6 @@ import { showNotice, setCssProps } from 'utils/obsidian';
 
 interface FsPromisesModule {
   readFile(path: string, options: { encoding: string }): Promise<string>;
-}
-
-interface PathModule {
-  join(...paths: string[]): string;
 }
 
 interface ElectronWebView extends HTMLIFrameElement {
@@ -72,7 +69,6 @@ const getRequire = (): ((id: string) => unknown) | null => {
 
 const req = getRequire();
 const fs = req ? (req('fs/promises') as FsPromisesModule) : null;
-const path = req ? (req('path') as PathModule) : null;
 import {
   createWebview,
   fixDoc,
@@ -251,11 +247,6 @@ export class ExportConfigModal extends Modal {
     );
     let _docs = [...(docs ?? []), ...(await Promise.all(inputs))];
 
-    if (this.file instanceof TFile) {
-      const leaf = this.app.workspace.getLeaf();
-      await leaf.openFile(this.file);
-    }
-
     if (!this.multiplePdf) {
       _docs = this.mergeDoc(_docs);
     }
@@ -293,11 +284,12 @@ export class ExportConfigModal extends Modal {
   mergeDoc(docs: DocType[]) {
     const { doc: doc0, frontMatter, file } = docs[0];
     const sections = [];
-    for (const { doc } of docs) {
+    for (const { doc, file } of docs) {
       const element = doc.querySelector('.markdown-preview-view');
 
       if (element) {
         const section = doc0.createElement('section');
+        section.dataset.sourceTitle = file.basename;
         Array.from(element.children).forEach(child => {
           section.appendChild(doc0.importNode(child, true));
         });
@@ -522,28 +514,39 @@ export class ExportConfigModal extends Modal {
   }
 
   makeWebviewJs(doc: Document) {
+    const hostDoc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const bodyHtml = JSON.stringify(encodeURIComponent(doc.body.innerHTML));
+    const headHtml = JSON.stringify(encodeURIComponent(hostDoc.head.innerHTML));
+    const bodyClass = JSON.stringify(hostDoc.body.getAttribute('class') ?? '');
+    const bodyStyle = JSON.stringify(hostDoc.body.getAttribute('style') ?? '');
+    const safeTitle = JSON.stringify(doc.title ?? '');
+
     return `
-      document.body.innerHTML = decodeURIComponent(\`${encodeURIComponent(doc.body.innerHTML)}\`);
-      document.head.innerHTML = decodeURIComponent(\`${encodeURIComponent(activeDocument.head.innerHTML)}\`);
-      
-      // Function to recursively decode and replace innerHTML of span.markdown-embed elements
+      document.body.innerHTML = decodeURIComponent(${bodyHtml});
+      document.head.innerHTML = decodeURIComponent(${headHtml});
+
       function decodeAndReplaceEmbed(element) {
         try {
-          element.innerHTML = decodeURIComponent(element.innerHTML);
+          const encoded = element.getAttribute("data-texcore-embed-html");
+          if (encoded !== null) {
+            element.removeAttribute("data-texcore-embed-html");
+            element.innerHTML = decodeURIComponent(encoded);
+          } else if (element.innerHTML) {
+            element.innerHTML = decodeURIComponent(element.innerHTML);
+          }
           const newEmbeds = element.querySelectorAll("span.markdown-embed");
           newEmbeds.forEach(decodeAndReplaceEmbed);
         } catch (err) {}
       }
-      
-      // Start the process with all span.markdown-embed elements in the document
+
       document.querySelectorAll("span.markdown-embed").forEach(decodeAndReplaceEmbed);
- 
-      document.body.setAttribute("class", \`${activeDocument.body.getAttribute('class')}\`);
-      document.body.setAttribute("style", \`${activeDocument.body.getAttribute('style')}\`);
+
+      document.body.setAttribute("class", ${bodyClass});
+      document.body.setAttribute("style", ${bodyStyle});
       document.body.classList.add("theme-light");
       document.body.classList.remove("theme-dark");
-      document.title = \`${doc.title}\`;
-      `;
+      document.title = ${safeTitle};
+    `;
   }
 
   /**
@@ -577,10 +580,21 @@ export class ExportConfigModal extends Modal {
               }
               if (this.config.cssSnippet && this.config.cssSnippet !== '0') {
                 try {
-                  if (fs) {
-                    const cssSnippet = await fs.readFile(this.config.cssSnippet, {
+                  let cssSnippet: string | null = null;
+                  const adapter = this.app.vault?.adapter;
+                  if (adapter && typeof adapter.read === 'function') {
+                    try {
+                      cssSnippet = await adapter.read(this.config.cssSnippet);
+                    } catch {
+                      cssSnippet = null;
+                    }
+                  }
+                  if (cssSnippet === null && fs) {
+                    cssSnippet = await fs.readFile(this.config.cssSnippet, {
                       encoding: 'utf8'
                     });
+                  }
+                  if (cssSnippet !== null) {
                     const printCss = cssSnippet.replaceAll(/@media print\s*{([^}]+)}/g, '$1');
                     await preview.insertCSS(printCss);
                     await preview.insertCSS(cssSnippet);
@@ -658,7 +672,7 @@ export class ExportConfigModal extends Modal {
       '--dialog-height': '90vh'
     });
 
-    this.titleEl.setText('Export to pdf');
+    this.titleEl.setText('Export to PDF');
     const wrapper = this.contentEl.createDiv({ attr: { id: 'better-export-pdf' } });
     this.webviewHostEl = wrapper.createDiv({ attr: { class: 'pdf-webview-host' } });
 
@@ -701,10 +715,19 @@ export class ExportConfigModal extends Modal {
       if (this.multiplePdf) {
         const outputPath = await getOutputPath(title);
         if (outputPath) {
+          const baseCounts = new Map<string, number>();
+          for (const d of this.docs) {
+            baseCounts.set(d.file.basename, (baseCounts.get(d.file.basename) ?? 0) + 1);
+          }
           await Promise.all(
             this.webviews.map(async (wb, i) => {
+              const docFile = this.docs[i].file;
+              const isColliding = (baseCounts.get(docFile.basename) ?? 0) > 1;
+              const safeName = isColliding
+                ? docFile.path.replace(/\.md$/i, '').replace(/[/\\]/g, '-')
+                : docFile.basename;
               await exportToPDF(
-                `${outputPath}/${this.docs[i].file.basename}.pdf`,
+                `${outputPath}/${safeName}.pdf`,
                 { ...this.plugin.settings, ...this.config },
                 wb,
                 this.docs[i]
@@ -955,7 +978,7 @@ export class ExportConfigModal extends Modal {
     const snippets = this.cssSnippets();
 
     if (Object.keys(snippets).length > 0 && this.plugin.settings.enabledCss) {
-      new Setting(contentEl).setName('Css snippets').addDropdown(dropdown => {
+      new Setting(contentEl).setName('CSS snippets').addDropdown(dropdown => {
         dropdown
           .addOption('0', 'Not select')
           .addOptions(snippets)
@@ -992,13 +1015,12 @@ export class ExportConfigModal extends Modal {
   cssSnippets(): Record<string, string> {
     const customApp = this.app as unknown as CustomCssApp;
     const { snippets, enabledSnippets } = customApp.customCss ?? {};
-    const basePath = customApp.vault.adapter.basePath;
-    if (!path || !snippets || !enabledSnippets) return {};
+    if (!snippets || !enabledSnippets) return {};
     const entries = snippets
       .filter((item: string) => !enabledSnippets.has(item))
       .map((name: string): [string, string] => {
-        const file = path.join(basePath, this.app.vault.configDir, 'snippets', `${name}.css`);
-        return [file, name];
+        const vaultRelativePath = normalizePath(`${this.app.vault.configDir}/snippets/${name}.css`);
+        return [vaultRelativePath, name];
       });
     return Object.fromEntries(entries);
   }

@@ -48,9 +48,10 @@ export class PopoverManager<T> extends Component {
     const modifier = this.plugin.settings.modifierToJump;
 
     this.registerDomEvent(this.win, 'keydown', event => {
-      if (this.suggest.isOpen && Keymap.isModifier(event, modifier)) {
-        if (this.currentOpenHoverParent) this.hide();
-        else {
+      if (event.repeat) return;
+      const isModifierKey = ['Control', 'Meta', 'Alt', 'Shift'].includes(event.key);
+      if (this.suggest.isOpen && isModifierKey && Keymap.isModifier(event, modifier)) {
+        if (!this.currentHoverParent) {
           const item = getSelectedItem(this.suggestions);
           if (item) this.spawnPreview(item);
         }
@@ -58,8 +59,11 @@ export class PopoverManager<T> extends Component {
     });
 
     this.registerDomEvent(this.win, 'keyup', (event: KeyboardEvent) => {
-      // We check for the specific key, not the modifier state, to avoid conflicts.
-      if (event.key === modifier) this.hide();
+      const isModifierRelease =
+        modifier === 'Mod'
+          ? event.key === 'Control' || event.key === 'Meta'
+          : event.key === modifier;
+      if (isModifierRelease) this.hide();
     });
 
     this.registerDomEvent(this.win, 'mousemove', (event: MouseEvent) => {
@@ -70,10 +74,14 @@ export class PopoverManager<T> extends Component {
       this.handlers.push(
         this.suggest.scope.register([modifier], 'ArrowUp', event => {
           this.suggestions.moveUp(event);
+          const item = getSelectedItem(this.suggestions);
+          if (item) this.spawnPreview(item);
           return false;
         }),
         this.suggest.scope.register([modifier], 'ArrowDown', event => {
           this.suggestions.moveDown(event);
+          const item = getSelectedItem(this.suggestions);
+          if (item) this.spawnPreview(item);
           return false;
         })
       );

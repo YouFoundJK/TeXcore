@@ -1,5 +1,14 @@
 import { type EditorElement, type EditorElementStyle } from '../types';
 import { AssetsManager } from '../assets-manager';
+import { stripLatexComments } from 'utils/parse';
+import { normalizeHexColor, parseColorToRgbTuple } from 'utils/color';
+
+export interface TikzParseResult {
+  elements: EditorElement[];
+  pictureOptions: string;
+  preambleLines?: string[];
+  passthroughStatements?: string[];
+}
 
 export class TikzCodec {
   constructor(
@@ -76,8 +85,9 @@ export class TikzCodec {
       return { hex: `#${htmlMatch[1].toLowerCase()}` };
     }
 
-    if (trimmed.startsWith('#')) {
-      return { hex: trimmed };
+    const normalizedHex = normalizeHexColor(trimmed);
+    if (normalizedHex) {
+      return { hex: normalizedHex };
     }
 
     const parts = trimmed.split('!');
@@ -247,14 +257,7 @@ export class TikzCodec {
   }
 
   private stripComments(source: string): string {
-    return source
-      .split('\n')
-      .map(line => {
-        const idx = line.indexOf('%');
-        if (idx !== -1) return line.substring(0, idx);
-        return line;
-      })
-      .join('\n');
+    return stripLatexComments(source);
   }
 
   private makeWire(
@@ -322,7 +325,7 @@ export class TikzCodec {
 
     const style: EditorElementStyle = {
       ...this.defaultStyle,
-      color: optsStyle?.color ?? this.defaultStyle.color,
+      color: optsStyle?.color ?? '',
       rawColor: optsStyle?.rawColor,
       thickness: optsStyle?.thickness ?? this.defaultStyle.thickness
     };
@@ -448,12 +451,53 @@ export class TikzCodec {
     return statements;
   }
 
-  public parse(source: string): { elements: EditorElement[]; pictureOptions: string } {
+  public parse(source: string): TikzParseResult {
     const parsedElements: EditorElement[] = [];
+    const preambleLines: string[] = [];
+    const passthroughStatements: string[] = [];
     const beginMatch = source.match(/\\begin\{tikzpicture\}(\[[^\]]*\])?/);
     const pictureOptions = beginMatch?.[1] ?? '';
 
-    const rawCleaned = this.expandForeach(this.stripComments(source));
+    const rawNoComments = this.stripComments(source);
+    // Preserve custom preamble declarations (\tikzset, \definecolor, \newcommand, \pgfplotsset)
+    // and EXCLUDE them from bodyLines so they don't swallow following \draw statements during
+    // semicolon-based splitting (since these macros do not end with `;`).
+    const rawLines = rawNoComments.split(/\r?\n/);
+    const bodyLines: string[] = [];
+    for (let li = 0; li < rawLines.length; li++) {
+      const trimmed = rawLines[li].trim();
+      if (
+        trimmed.startsWith('\\tikzset') ||
+        trimmed.startsWith('\\definecolor') ||
+        trimmed.startsWith('\\newcommand') ||
+        trimmed.startsWith('\\pgfplotsset')
+      ) {
+        const declLines: string[] = [trimmed];
+        let depth = 0;
+        const countBraces = (s: string) => {
+          for (let ci = 0; ci < s.length; ci++) {
+            if (s[ci] === '\\') {
+              ci++;
+              continue;
+            }
+            if (s[ci] === '{') depth++;
+            else if (s[ci] === '}') depth--;
+          }
+        };
+        countBraces(trimmed);
+        while (depth > 0 && li + 1 < rawLines.length) {
+          li++;
+          const nextTrimmed = rawLines[li].trim();
+          declLines.push(nextTrimmed);
+          countBraces(nextTrimmed);
+        }
+        preambleLines.push(declLines.join('\n').replace(/;\s*$/, ''));
+        continue;
+      }
+      bodyLines.push(rawLines[li]);
+    }
+
+    const rawCleaned = this.expandForeach(bodyLines.join('\n'));
     const cleaned = rawCleaned
       .replace(/\\begin\{tikzpicture\}(\[[^\]]*\])?/g, '')
       .replace(/\\end\{tikzpicture\}/g, '')
@@ -516,6 +560,113 @@ export class TikzCodec {
         continue;
       }
 
+      // 0.5. Ground component: \draw (x, y) node[ground] {label};
+      const groundMatch = stmt.match(
+        /\\draw(?:\s*\[([^\]]*)\])?\s*(\([^)]+\))\s*node\s*\[\s*ground[^\]]*\]\s*\{([^}]*)\}/
+      );
+      if (groundMatch) {
+        const point = this.parsePoint(groundMatch[2], currentShift, namedCoords);
+        const groundTpl = AssetsManager.getRegistry()
+          .flatMap(p => p.components)
+          .find(c => c.name === 'Ground');
+        if (point && groundTpl) {
+          const optsStyle = this.parseOptions(groundMatch[1] ?? '');
+          parsedElements.push({
+            id: this.createId(),
+            type: 'component',
+            name: groundTpl.name,
+            x: this.toCanvasX(point.x),
+            y: this.toCanvasY(point.y),
+            label: groundMatch[3] ?? '',
+            rotation: 0,
+            style: {
+              ...this.defaultStyle,
+              color: optsStyle.color ?? this.defaultStyle.color,
+              rawColor: optsStyle.rawColor,
+              thickness: optsStyle.thickness ?? this.defaultStyle.thickness
+            },
+            svgMarkup: groundTpl.svgMarkup,
+            tikzCommand: groundTpl.tikzCommand
+          });
+          continue;
+        }
+      }
+
+      // 0.6. Logic gates & Flowchart node shapes (must run BEFORE generic makeText \node rule!)
+      const shapedNodeMatch = stmt.match(
+        /\\node(?:\s*\[([^\]]*)\])?(?:\s*\(([A-Za-z0-9_]+)\))?\s*at\s*(\([^)]+\))\s*(?:(?:\(([A-Za-z0-9_]+)\))?\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}/
+      );
+      if (shapedNodeMatch) {
+        const nodeOpts = shapedNodeMatch[1] ?? '';
+        const shapeNameMap: [RegExp, string][] = [
+          [/\band gate US\b/, 'AND Gate'],
+          [/\bor gate US\b/, 'OR Gate'],
+          [/\bnot gate US\b/, 'NOT Gate'],
+          [/\brounded corners\b/, 'Start/End'],
+          [/\bdiamond\b/, 'Decision'],
+          [/\btrapezium\b/, 'Input/Output'],
+          [/\bminimum width\b.*\bminimum height\b/, 'Process']
+        ];
+        const matchedShape = shapeNameMap.find(([re]) => re.test(nodeOpts));
+        if (matchedShape) {
+          const point = this.parsePoint(shapedNodeMatch[3], currentShift, namedCoords);
+          const tpl = AssetsManager.getRegistry()
+            .flatMap(p => p.components)
+            .find(c => c.name === matchedShape[1]);
+          if (point && tpl) {
+            const optsStyle = this.parseOptions(nodeOpts);
+            parsedElements.push({
+              id: this.createId(),
+              type: 'component',
+              name: tpl.name,
+              x: this.toCanvasX(point.x),
+              y: this.toCanvasY(point.y),
+              label: shapedNodeMatch[5] ?? '',
+              rotation: 0,
+              style: {
+                ...this.defaultStyle,
+                color: optsStyle.color ?? this.defaultStyle.color,
+                rawColor: optsStyle.rawColor,
+                thickness: optsStyle.thickness ?? this.defaultStyle.thickness
+              },
+              svgMarkup: tpl.svgMarkup,
+              tikzCommand: tpl.tikzCommand
+            });
+            continue;
+          }
+        }
+      }
+
+      // 0.7. Triangle component: \draw ... (x, y) +(0,0.4) -- +(-0.4,-0.3) -- +(0.4,-0.3) -- cycle
+      const triMatch = stmt.match(
+        /\\draw(?:\s*\[([^\]]*)\])?\s*(\([^)]+\))\s*\+\(\s*0\s*,\s*0\.4\s*\)\s*--\s*\+\(\s*-0\.4\s*,\s*-0\.3\s*\)\s*--\s*\+\(\s*0\.4\s*,\s*-0\.3\s*\)\s*--\s*cycle/
+      );
+      if (triMatch) {
+        const point = this.parsePoint(triMatch[2], currentShift, namedCoords);
+        const triTpl = AssetsManager.getCoreComponents().find(c => c.name === 'Triangle');
+        if (point && triTpl) {
+          const optsStyle = this.parseOptions(triMatch[1] ?? '');
+          parsedElements.push({
+            id: this.createId(),
+            type: 'component',
+            name: 'Triangle',
+            x: this.toCanvasX(point.x),
+            y: this.toCanvasY(point.y),
+            label: '',
+            rotation: 0,
+            style: {
+              ...this.defaultStyle,
+              color: optsStyle.color ?? this.defaultStyle.color,
+              rawColor: optsStyle.rawColor,
+              thickness: optsStyle.thickness ?? this.defaultStyle.thickness
+            },
+            svgMarkup: triTpl.svgMarkup,
+            tikzCommand: triTpl.tikzCommand
+          });
+          continue;
+        }
+      }
+
       // 1. Node matching
       const nodeMatch = stmt.match(
         /\\node(?:\s*\[([^\]]*)\])?(?:\s*\(([A-Za-z0-9_]+)\))?\s*at\s*(\([^)]+\))\s*(?:(?:\(([A-Za-z0-9_]+)\))?\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}/
@@ -570,13 +721,35 @@ export class TikzCodec {
         continue;
       }
 
-      // 3. Circuit component matching
+      // 3. Circuit component matching (preserve chained multi-segment to[...] paths verbatim)
+      if (stmt.startsWith('\\draw') && (stmt.match(/\bto\s*\[/g) ?? []).length > 1) {
+        passthroughStatements.push(`${stmt};`);
+        continue;
+      }
+
       const circuitMatch = stmt.match(
-        /\\draw(?:\s*\[([^\]]*)\])?\s*(\([^)]+\))\s*to\s*\[\s*([A-Za-z]+).*?(?:l=\{(.*?)\})?.*?\]\s*(\([^)]+\))/
+        /\\draw(?:\s*\[([^\]]*)\])?\s*(\([^)]+\))\s*to\s*\[([^\]]+)\]\s*(\([^)]+\))/
       );
       if (circuitMatch) {
+        const toOpts = circuitMatch[3];
+        const compTypeMatch = toOpts.match(/^\s*([A-Za-z][A-Za-z0-9]*)/);
+        const compToken = compTypeMatch?.[1] ?? '';
+        const knownCircuitTokens = new Set([
+          'R',
+          'C',
+          'vC',
+          'pC',
+          'L',
+          'battery2',
+          'D',
+          'vsourcesin'
+        ]);
+        if (!knownCircuitTokens.has(compToken)) {
+          passthroughStatements.push(`${stmt};`);
+          continue;
+        }
         const start = this.parsePoint(circuitMatch[2], currentShift, namedCoords);
-        const end = this.parsePoint(circuitMatch[5], currentShift, namedCoords);
+        const end = this.parsePoint(circuitMatch[4], currentShift, namedCoords);
         if (start && end) {
           const templates = [
             ...AssetsManager.getCoreComponents(),
@@ -586,8 +759,21 @@ export class TikzCodec {
           if (!wireTemplate) {
             throw new Error("Core component 'Wire' not found");
           }
-          const template =
-            templates.find(t => t.tikzCommand.includes(`to[${circuitMatch[3]}`)) ?? wireTemplate;
+          const isAmericanR = compToken === 'R' && /style\s*=\s*american/i.test(toOpts);
+          const template = isAmericanR
+            ? (templates.find(t => t.name === 'American Resistor') ?? wireTemplate)
+            : (templates.find(
+                t =>
+                  t.tikzCommand.includes(`to[${compToken},`) ||
+                  t.tikzCommand.includes(`to[${compToken}]`)
+              ) ?? wireTemplate);
+
+          const bracedLabelMatch = toOpts.match(/(?:^|,)\s*l\s*=\s*\{((?:[^{}]|\{[^{}]*\})*)\}/);
+          const unbracedLabelMatch = !bracedLabelMatch
+            ? toOpts.match(/(?:^|,)\s*l\s*=\s*([^,\]]+)/)
+            : null;
+          const rawLabel = (bracedLabelMatch?.[1] ?? unbracedLabelMatch?.[1] ?? '').trim();
+
           const optsStyle = this.parseOptions(circuitMatch[1] ?? '');
           parsedElements.push({
             id: this.createId(),
@@ -597,7 +783,7 @@ export class TikzCodec {
             y: this.toCanvasY(start.y),
             x2: this.toCanvasX(end.x),
             y2: this.toCanvasY(end.y),
-            label: circuitMatch[4] ?? template.name,
+            label: rawLabel,
             rotation: 0,
             style: {
               ...this.defaultStyle,
@@ -633,18 +819,32 @@ export class TikzCodec {
         continue;
       }
 
-      // 5. Rectangle matching
+      // 5. Rectangle matching (relative +(dx,dy) OR standard (x1,y1) rectangle (x2,y2))
       const rectMatch = stmt.match(
         /\\(draw|fill)(?:\s*\[([^\]]*)\])?\s*(\([^)]+\))\s*\+\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)\s*rectangle\s*\+\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/
       );
-      if (rectMatch) {
-        const point = this.parsePoint(rectMatch[3], currentShift, namedCoords);
+      const stdRectMatch = !rectMatch
+        ? stmt.match(/\\(draw|fill)(?:\s*\[([^\]]*)\])?\s*(\([^)]+\))\s*rectangle\s*(\([^)]+\))/)
+        : null;
+      const activeRectMatch = rectMatch ?? stdRectMatch;
+      if (activeRectMatch) {
+        const rawPt = activeRectMatch[3];
+        const rawOpts = activeRectMatch[2];
+        const point = this.parsePoint(rawPt, currentShift, namedCoords);
         if (point) {
           const template = AssetsManager.getCoreComponents().find(t => t.name === 'Rectangle');
           if (!template) {
             throw new Error("Core component 'Rectangle' not found");
           }
-          const optsStyle = this.parseOptions(rectMatch[2] ?? '');
+          const optsStyle = this.parseOptions(rawOpts ?? '');
+          if (stdRectMatch) {
+            const p2 = this.parsePoint(stdRectMatch[4], currentShift, namedCoords);
+            if (p2) {
+              // Preserve exact hand-written rectangle geometry via passthrough to avoid distortion.
+              passthroughStatements.push(`${stmt};`);
+              continue;
+            }
+          }
           parsedElements.push({
             id: this.createId(),
             type: 'component',
@@ -754,6 +954,11 @@ export class TikzCodec {
 
       // 6. Generic \draw paths matching (multi-point lines / arrows)
       if (stmt.startsWith('\\draw')) {
+        // Preserve curves, arcs, ellipses, and custom path operations verbatim so hand-written TikZ is never destroyed.
+        if (/\b(controls|arc|ellipse|parabola|sin|cos|grid|cycle)\b|\bto\s*\[/.test(stmt)) {
+          passthroughStatements.push(`${stmt};`);
+          continue;
+        }
         const drawOptsMatch = stmt.match(/^\\draw\s*\[([^\]]*)\]/);
         const optsStyle = this.parseOptions(drawOptsMatch?.[1] ?? '');
 
@@ -764,18 +969,43 @@ export class TikzCodec {
           if (p) pts.push(p);
         }
 
-        for (let index = 0; index < pts.length - 1; index++) {
-          const startPt = pts[index];
-          const endPt = pts[index + 1];
-          parsedElements.push(this.makeWire(startPt.x, startPt.y, endPt.x, endPt.y, optsStyle));
+        if (pts.length >= 2) {
+          for (let index = 0; index < pts.length - 1; index++) {
+            const startPt = pts[index];
+            const endPt = pts[index + 1];
+            parsedElements.push(this.makeWire(startPt.x, startPt.y, endPt.x, endPt.y, optsStyle));
+          }
+        } else {
+          passthroughStatements.push(`${stmt};`);
         }
+        continue;
+      }
+
+      // Preserve any unrecognized hand-written TikZ statement losslessly.
+      if (
+        !stmt.startsWith('\\tikzset') &&
+        !stmt.startsWith('\\definecolor') &&
+        !stmt.startsWith('\\newcommand') &&
+        !stmt.startsWith('\\pgfplotsset')
+      ) {
+        passthroughStatements.push(`${stmt};`);
       }
     }
 
-    return { elements: parsedElements, pictureOptions };
+    return {
+      elements: parsedElements,
+      pictureOptions,
+      preambleLines: preambleLines.length > 0 ? preambleLines : undefined,
+      passthroughStatements: passthroughStatements.length > 0 ? passthroughStatements : undefined
+    };
   }
 
-  public generate(elements: EditorElement[], pictureOptions: string): string {
+  public generate(
+    elements: EditorElement[],
+    pictureOptions: string,
+    passthroughStatements?: string[],
+    preambleLines?: string[]
+  ): string {
     const neededPackages = new Set<string>();
     const neededLibraries = new Set<string>();
 
@@ -826,6 +1056,9 @@ export class TikzCodec {
     neededLibraries.forEach(lib => {
       preamble += `\\usetikzlibrary{${lib}}\n`;
     });
+    if (preambleLines && preambleLines.length > 0) {
+      preamble += `${preambleLines.join('\n')}\n`;
+    }
     if (preamble) {
       preamble += '\n';
     }
@@ -886,15 +1119,10 @@ export class TikzCodec {
         } else {
           opts.push(`color=${raw}`);
         }
-      } else if (elem.style.color && elem.style.color !== '#f8e7ad') {
-        const hexVal = elem.style.color.startsWith('#')
-          ? elem.style.color.substring(1)
-          : elem.style.color;
-        if (/^[0-9A-F]{6}$/i.test(hexVal)) {
-          const r = parseInt(hexVal.slice(0, 2), 16);
-          const g = parseInt(hexVal.slice(2, 4), 16);
-          const b = parseInt(hexVal.slice(4, 6), 16);
-          opts.push(`color={rgb,255:red,${r};green,${g};blue,${b}}`);
+      } else if (elem.style.color) {
+        const tuple = parseColorToRgbTuple(elem.style.color);
+        if (tuple) {
+          opts.push(`color={rgb,255:red,${tuple[0]};green,${tuple[1]};blue,${tuple[2]}}`);
         } else {
           opts.push(`color=${elem.style.color}`);
         }
@@ -979,6 +1207,9 @@ export class TikzCodec {
 
       cmd = cmd.replace(/{x}/g, xVal);
       cmd = cmd.replace(/{y}/g, yVal);
+      if (!formattedLabel) {
+        cmd = cmd.replace(/,\s*l\s*=\s*\{\{label\}\}/g, '').replace(/,\s*l\s*=\s*\{label\}/g, '');
+      }
       cmd = cmd.replace(/{label}/g, formattedLabel);
       cmd = cmd.replace(/{fontSize}/g, fontCommand);
 
@@ -991,6 +1222,13 @@ export class TikzCodec {
 
       output += `  ${cmd}\n`;
     });
+
+    if (passthroughStatements && passthroughStatements.length > 0) {
+      output += '\n  % Preserved custom TikZ statements\n';
+      for (const stmt of passthroughStatements) {
+        output += `  ${stmt}\n`;
+      }
+    }
 
     output += '\\end{tikzpicture}';
     return output;

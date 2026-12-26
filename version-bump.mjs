@@ -1,24 +1,28 @@
-import { readFileSync, writeFileSync, copyFileSync } from "fs";
+import { readFileSync, writeFileSync, copyFileSync, existsSync } from 'fs';
+import path from 'path';
 
 const targetVersion = process.env.npm_package_version;
 
-// read minAppVersion from manifest.json and bump version to target version
-let manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
+const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
 const { minAppVersion } = manifest;
 manifest.version = targetVersion;
-writeFileSync("manifest.json", JSON.stringify(manifest, null, "\t"));
+writeFileSync('manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
 
-// update versions.json with target version and minAppVersion from manifest.json
-let versions = JSON.parse(readFileSync("versions.json", "utf8"));
+const versions = JSON.parse(readFileSync('versions.json', 'utf8'));
 versions[targetVersion] = minAppVersion;
-writeFileSync("versions.json", JSON.stringify(versions, null, "\t"));
+writeFileSync('versions.json', `${JSON.stringify(versions, null, 2)}\n`);
 
-// Copy manifest.json to the Obsidian plugin directory
-try {
-  copyFileSync(
-    "manifest.json",
-    "../plugin-full-calendar/obsidian-dev-vault/.obsidian/plugins/Latex-like-equations/manifest.json"
+const devEnvDir =
+  process.env.OBSIDIAN_DEV_VAULT ||
+  path.resolve(
+    process.cwd(),
+    '../FCR/plugin-full-calendar/obsidian-dev-vault/.obsidian/plugins/TeXcore'
   );
-} catch (e) {
-  console.warn("Could not copy manifest.json during version bump:", e.message);
+
+if (existsSync(devEnvDir)) {
+  try {
+    copyFileSync('manifest.json', path.join(devEnvDir, 'manifest.json'));
+  } catch (e) {
+    console.warn('Could not copy manifest.json during version bump:', e.message);
+  }
 }

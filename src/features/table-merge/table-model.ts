@@ -1,4 +1,5 @@
 import { sanitizeTableMath } from '../../utils/math-table-sanitizer';
+import { cleanMathBrTags, hasMathBrTag } from '../../utils/parse';
 
 export type CellAlign = 'left' | 'center' | 'right' | null;
 
@@ -41,7 +42,6 @@ export interface LocatedTableBlock {
 }
 
 const BLOCKQUOTE_PREFIX_RE = /^(\s*(?:>\s*)+)/;
-const BR_IN_MATH_RE = /<\s*b\s*r\s*\/?\s*>|&lt;\s*b\s*r\s*\/?\s*&gt;/gi;
 
 /**
  * Extract common blockquote/callout prefix (e.g. "> ") shared by all given lines.
@@ -308,19 +308,21 @@ export function parseMarkdownTableLines(rawLines: string[]): TableGridModel | nu
 /**
  * Decodes HTML entities inside math segments ($...$ and $$...$$) so math source stays pure LaTeX.
  */
+
+// Re-check statelessly to avoid stateful `/g` `.test()` bugs.
 export function normalizeMathSegmentsForModel(input: string): string {
   if (!input.includes('$')) return input;
 
   return transformMathSegments(input, (mathBody, isDisplay) => {
     let decoded = mathBody.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&amp;/gi, '&');
 
-    if (isDisplay && BR_IN_MATH_RE.test(decoded)) {
+    if (isDisplay && hasMathBrTag(decoded)) {
       const sanitized = sanitizeTableMath(decoded);
       if (sanitized.cleanLatex) {
         decoded = sanitized.cleanLatex;
       }
-    } else if (BR_IN_MATH_RE.test(decoded)) {
-      decoded = decoded.replace(BR_IN_MATH_RE, ' ').trim();
+    } else if (hasMathBrTag(decoded)) {
+      decoded = cleanMathBrTags(decoded).trim();
     }
 
     return isDisplay ? `$$${decoded}$$` : `$${decoded}$`;
@@ -383,6 +385,15 @@ function transformMathSegments(
       const isDisplay = i + 1 < text.length && text[i + 1] === '$';
       const delim = isDisplay ? '$$' : '$';
       const startBody = i + delim.length;
+
+      // For inline $...$, match Pandoc/Obsidian rules: opener cannot be followed by whitespace,
+      // closer cannot be preceded by whitespace, and inline math does not cross newlines.
+      if (!isDisplay && (startBody >= text.length || /\s/.test(text[startBody]))) {
+        result += ch;
+        i++;
+        continue;
+      }
+
       let endIdx = -1;
 
       for (let j = startBody; j < text.length; j++) {
@@ -395,9 +406,17 @@ function transformMathSegments(
             endIdx = j;
             break;
           }
-        } else if (text[j] === '$') {
-          endIdx = j;
-          break;
+        } else {
+          if (text[j] === '\n' || text[j] === '\r') {
+            break;
+          }
+          if (text[j] === '$') {
+            // Closer cannot be preceded by whitespace, nor followed by a digit (currency).
+            if (j > startBody && !/\s/.test(text[j - 1])) {
+              endIdx = j;
+              break;
+            }
+          }
         }
       }
 
@@ -430,10 +449,10 @@ export function parseHtmlTable(rawHtml: string): TableGridModel | null {
 
   // Pre-protect bare '<' and '>' inside $...$ / $$...$$ before DOMParser runs
   const safeHtml = transformMathSegments(cleanHtml, (mathBody, isDisplay) => {
-    const cleaned = BR_IN_MATH_RE.test(mathBody)
+    const cleaned = hasMathBrTag(mathBody)
       ? isDisplay
         ? sanitizeTableMath(mathBody).cleanLatex || mathBody
-        : mathBody.replace(BR_IN_MATH_RE, ' ')
+        : cleanMathBrTags(mathBody)
       : mathBody;
     const escaped = cleaned
       .replace(/&lt;/gi, '<')
@@ -878,7 +897,8 @@ export function serializeMarkdownTable(grid: TableGridModel): string {
     const normalized = raw.replace(/\r?\n/g, '<br>').trim();
     let out = '';
     let inCode = false;
-    let inMath = false;
+    let codeTicks = 0;
+    let inMath: 'none' | 'inline' | 'display' = 'none';
     for (let i = 0; i < normalized.length; i++) {
       const ch = normalized[i];
       if (ch === '\\' && i + 1 < normalized.length) {
@@ -886,17 +906,36 @@ export function serializeMarkdownTable(grid: TableGridModel): string {
         i++;
         continue;
       }
-      if (ch === '`' && !inMath) {
-        inCode = !inCode;
-        out += ch;
+      if (ch === '`' && inMath === 'none') {
+        let ticks = 1;
+        while (i + ticks < normalized.length && normalized[i + ticks] === '`') {
+          ticks++;
+        }
+        out += normalized.slice(i, i + ticks);
+        i += ticks - 1;
+        if (!inCode) {
+          inCode = true;
+          codeTicks = ticks;
+        } else if (ticks === codeTicks) {
+          inCode = false;
+          codeTicks = 0;
+        }
         continue;
       }
       if (ch === '$' && !inCode) {
-        inMath = !inMath;
+        if (normalized[i + 1] === '$') {
+          if (inMath === 'none') inMath = 'display';
+          else if (inMath === 'display') inMath = 'none';
+          out += '$$';
+          i++;
+          continue;
+        }
+        if (inMath === 'none') inMath = 'inline';
+        else if (inMath === 'inline') inMath = 'none';
         out += ch;
         continue;
       }
-      if (ch === '|' && !inCode && !inMath) {
+      if (ch === '|' && !inCode) {
         out += '\\|';
         continue;
       }

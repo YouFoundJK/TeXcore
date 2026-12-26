@@ -16,16 +16,13 @@ export function insertDisplayMath(editor: Editor) {
 export async function insertBlockIdIfNotExist(
   plugin: LatexReferencer,
   targetFile: TFile,
-  cache: CachedMetadata,
+  _cache: CachedMetadata | null | undefined,
   block: EquationBlock
-): Promise<{ id: string; lineAdded: number } | undefined> {
+): Promise<{ id: string; lineAdded: number; charDelta: number } | undefined> {
   // If the block already has an ID (from a previous reference), do nothing and return the existing ID.
   if (block.$blockId) {
-    return { id: block.$blockId, lineAdded: 0 };
+    return { id: block.$blockId, lineAdded: 0, charDelta: 0 };
   }
-
-  // Safeguard against missing cache sections.
-  if (!cache?.sections) return;
 
   const io = getIO(plugin, targetFile);
   const fullContent = await io.read();
@@ -87,31 +84,42 @@ export async function insertBlockIdIfNotExist(
     }
   }
 
-  // Prepare New Content
-  const preText = originalText.slice(0, startSlice);
-  // Ensure we start with a newline if we are appending to content
-  const needsNewline = preText.length > 0 && !preText.endsWith('\n');
+  // Single-line table row protection: never inject literal newlines inside Markdown/HTML table rows.
+  const isSingleLine = block.$pos.start.line === block.$pos.end.line;
+  const isInTableRow =
+    isSingleLine &&
+    (openingLine.trimStart().startsWith('|') ||
+      /<t[dh]\b/i.test(openingLine) ||
+      openingLine.includes('|'));
 
-  // Construct the parts
-  const idComment = `${prefix}% id: ${id}\n`;
-  const closingTag = `${prefix}$$`;
+  let newText: string;
+  if (isInTableRow) {
+    const beforeClose = originalText.slice(0, insertOffsetInBlock).trimEnd();
+    const suffix = originalText.slice(insertOffsetInBlock + 2);
+    newText = `${beforeClose} \\label{${id}} $$${suffix}`;
+  } else {
+    // Prepare New Content
+    const preText = originalText.slice(0, startSlice);
+    // Ensure we start with a newline if we are appending to content
+    const needsNewline = preText.length > 0 && !preText.endsWith('\n');
 
-  // originalText.slice(insertOffsetInBlock + 2) preserves anything after the $$ (like newlines)
-  const suffix = originalText.slice(insertOffsetInBlock + 2);
+    // Construct the parts
+    const idComment = `${prefix}% id: ${id}\n`;
+    const closingTag = `${prefix}$$`;
 
-  const newText = preText + (needsNewline ? '\n' : '') + idComment + closingTag + suffix;
+    // originalText.slice(insertOffsetInBlock + 2) preserves anything after the $$ (like newlines)
+    const suffix = originalText.slice(insertOffsetInBlock + 2);
+
+    newText = preText + (needsNewline ? '\n' : '') + idComment + closingTag + suffix;
+  }
 
   // Use the File IO interface to replace the old block content with the new content.
   await io.setRange(block.$pos, newText, originalText);
 
-  // Calculate lines added strictly by counting newlines in the *inserted* portion relative to *removed* portion?
-  // The previous logic just counted newlines in `textToInsert`.
-  // Here we might have removed a line (the old closing prefix) and added others.
-  // However, `lineAdded` usually serves to offset subsequent operations.
-  // A simple approximation is (newLines - oldLines).
   const oldLines = (originalText.match(/\n/g) || []).length;
   const newLinesCount = (newText.match(/\n/g) || []).length;
   const lineAdded = Math.max(0, newLinesCount - oldLines);
+  const charDelta = newText.length - originalText.length;
 
-  return { id, lineAdded };
+  return { id, lineAdded, charDelta };
 }

@@ -5,22 +5,11 @@ import {
   editorLivePreviewField,
   editorInfoField
 } from 'obsidian';
-import { EditorSelection, RangeSetBuilder, Extension, Prec, StateField } from '@codemirror/state';
+import { RangeSetBuilder, Extension, Prec, StateField } from '@codemirror/state';
 import { Decoration, DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 import LatexReferencer from '../../main';
-
-function selectionAndRangeOverlap(
-  selection: EditorSelection,
-  rangeFrom: number,
-  rangeTo: number
-): boolean {
-  for (const range of selection.ranges) {
-    if (range.from <= rangeTo && range.to >= rangeFrom) {
-      return true;
-    }
-  }
-  return false;
-}
+import { findRowBlockRanges, selectionAndRangeOverlap } from '../../utils/cm-utils';
+import { setCssProps } from '../../utils/obsidian';
 
 function formatWidth(w: string): string {
   w = w.trim();
@@ -63,18 +52,6 @@ function parseRowSpec(line: string): ColumnSpec[] {
   }
 
   return parts.map(part => parseColumnSpec(part));
-}
-
-function setCssProps(el: HTMLElement, props: Record<string, string>, priority = '') {
-  const style = el.style;
-  const setProp = 'setProperty';
-  for (const [key, val] of Object.entries(props)) {
-    (style as unknown as Record<string, (k: string, v: string, p?: string) => void>)[setProp](
-      key,
-      val,
-      priority
-    );
-  }
 }
 
 function splitParagraphAtNodeBoundary(p: HTMLParagraphElement, delimiterNode: Node) {
@@ -217,14 +194,10 @@ function tightenColumn(colEl: HTMLElement, colIdx: number, numColumns: number, s
     }
   }
 
-  setCssProps(
-    colEl,
-    {
-      'text-align': align,
-      'white-space': 'normal'
-    },
-    'important'
-  );
+  setCssProps(colEl, {
+    'text-align': align,
+    'white-space': 'normal'
+  });
 
   // Position lists (ul, ol) based on column alignment, but keep items left-aligned internally so bullets line up.
   colEl.querySelectorAll('ul, ol').forEach(listEl => {
@@ -233,30 +206,22 @@ function tightenColumn(colEl: HTMLElement, colIdx: number, numColumns: number, s
     if (!isInsideNested) {
       const marginLeft = align === 'left' ? '0' : 'auto';
       const marginRight = align === 'right' ? '0' : 'auto';
-      setCssProps(
-        el,
-        {
-          'margin-left': marginLeft,
-          'margin-right': marginRight,
-          width: 'fit-content',
-          'text-align': 'left'
-        },
-        'important'
-      );
+      setCssProps(el, {
+        'margin-left': marginLeft,
+        'margin-right': marginRight,
+        width: 'fit-content',
+        'text-align': 'left'
+      });
     }
   });
 
   // Clean up any extra margins on direct block children of the column so they align nicely at the top and bottom.
   Array.from(colEl.children).forEach(child => {
     const el = child as HTMLElement;
-    setCssProps(
-      el,
-      {
-        'margin-top': '0',
-        'margin-bottom': '0'
-      },
-      'important'
-    );
+    setCssProps(el, {
+      'margin-top': '0',
+      'margin-bottom': '0'
+    });
   });
 }
 
@@ -271,17 +236,13 @@ function updateRowLayout(rowEl: HTMLElement, columns: HTMLElement[], specs: Colu
       const spec = specs[colIdx];
       gridTracks.push(spec && spec.width ? spec.width : '1fr');
     }
-    setCssProps(
-      rowEl,
-      {
-        width: '100%',
-        'max-width': 'none',
-        'margin-left': '0',
-        'margin-right': '0',
-        'grid-template-columns': gridTracks.join(' ')
-      },
-      'important'
-    );
+    setCssProps(rowEl, {
+      width: '100%',
+      'max-width': 'none',
+      'margin-left': '0',
+      'margin-right': '0',
+      'grid-template-columns': gridTracks.join(' ')
+    });
   } else {
     // Size each column to its natural (max-content) width so block-level wrappers
     // like mjx-container don't inflate the column to the full container width.
@@ -289,25 +250,21 @@ function updateRowLayout(rowEl: HTMLElement, columns: HTMLElement[], specs: Colu
     for (let colIdx = 0; colIdx < numColumns; colIdx++) {
       gridTracks.push('max-content');
     }
-    setCssProps(
-      rowEl,
-      {
-        width: 'fit-content',
-        'max-width': '100%',
-        'margin-left': 'auto',
-        'margin-right': 'auto',
-        'grid-template-columns': gridTracks.join(' ')
-      },
-      'important'
-    );
+    setCssProps(rowEl, {
+      width: 'fit-content',
+      'max-width': '100%',
+      'margin-left': 'auto',
+      'margin-right': 'auto',
+      'grid-template-columns': gridTracks.join(' ')
+    });
   }
 }
 
 // ==========================================
 // 1. Reading View & PDF Export Post-Processor
 // ==========================================
-export const createRowLayoutProcessor = (plugin: LatexReferencer): MarkdownPostProcessor => {
-  return (el, ctx) => {
+export const createRowLayoutProcessor = (_plugin: LatexReferencer): MarkdownPostProcessor => {
+  return (el, _ctx) => {
     // Find the main container (e.g. .markdown-preview-view or .markdown-preview-section)
     let cont: HTMLElement | null = el.parentElement;
     while (
@@ -429,8 +386,8 @@ export const createRowLayoutProcessor = (plugin: LatexReferencer): MarkdownPostP
 
         const columns: HTMLElement[] = [];
 
-        columnsElements.forEach((colEls, colIdx) => {
-          const colEl = rowEl.createEl('div', { cls: 'latex-referencer-column' });
+        columnsElements.forEach((colEls, _colIdx) => {
+          const colEl = rowEl.createDiv({ cls: 'latex-referencer-column' });
           setCssProps(colEl, {
             display: 'block',
             'min-width': '0'
@@ -530,8 +487,8 @@ class RowLayoutWidget extends WidgetType {
     const numColumns = this.columnsMarkdown.length;
     const columns: HTMLElement[] = [];
 
-    this.columnsMarkdown.forEach((colMarkdown, colIdx) => {
-      const colEl = rowEl.createEl('div', { cls: 'latex-referencer-column' });
+    this.columnsMarkdown.forEach((colMarkdown, _colIdx) => {
+      const colEl = rowEl.createDiv({ cls: 'latex-referencer-column' });
       setCssProps(colEl, {
         display: 'block',
         'min-width': '0'
@@ -587,7 +544,7 @@ class RowLayoutWidget extends WidgetType {
     return rowEl;
   }
 
-  destroy(dom: HTMLElement) {
+  destroy(_dom: HTMLElement) {
     this.components.forEach(comp => comp.unload());
     this.components = [];
   }
@@ -595,6 +552,11 @@ class RowLayoutWidget extends WidgetType {
 
 let layoutField: StateField<DecorationSet> | null = null;
 let activePlugin: LatexReferencer | null = null;
+
+export function resetRowLayoutPluginState(): void {
+  activePlugin = null;
+  layoutField = null;
+}
 
 function getLayoutField(plugin: LatexReferencer): StateField<DecorationSet> {
   activePlugin = plugin;
@@ -626,59 +588,44 @@ function getLayoutField(plugin: LatexReferencer): StateField<DecorationSet> {
         const builder = new RangeSetBuilder<Decoration>();
         const docText = state.doc.toString();
         const lines = docText.split(/\r?\n/);
+        const rowBlocks = findRowBlockRanges(docText);
 
-        let inRow = false;
-        let startPos = -1;
-        let startLineIdx = -1;
-        let specs: ColumnSpec[] = [];
+        for (const block of rowBlocks) {
+          const startPos = block.from;
+          const endPos = block.to;
+          const specs = parseRowSpec(lines[block.startLine]?.trim() ?? '');
 
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i].trim();
-          if (!inRow) {
-            if (line.startsWith(';;;row')) {
-              inRow = true;
-              startLineIdx = i;
-              startPos = state.doc.line(i + 1).from;
-              specs = parseRowSpec(line);
-            }
-          } else {
-            if (line === ';;;') {
-              inRow = false;
-              const endPos = state.doc.line(i + 1).to;
+          // Decorate if cursor selection is completely outside this block
+          if (!selectionAndRangeOverlap(state.selection, startPos, endPos)) {
+            const columnsMarkdown: string[] = [];
+            const rowLines = lines.slice(block.startLine + 1, block.endLine);
+            let currentColLines: string[] = [];
 
-              // Decorate if cursor selection is completely outside this block
-              if (!selectionAndRangeOverlap(state.selection, startPos, endPos)) {
-                const columnsMarkdown: string[] = [];
-                const rowLines = lines.slice(startLineIdx + 1, i);
-                let currentColLines: string[] = [];
-
-                for (let rIdx = 0; rIdx < rowLines.length; rIdx++) {
-                  const rLine = rowLines[rIdx];
-                  if (rLine.trim() === ';;') {
-                    columnsMarkdown.push(currentColLines.join('\n'));
-                    currentColLines = [];
-                  } else {
-                    currentColLines.push(rLine);
-                  }
-                }
+            for (let rIdx = 0; rIdx < rowLines.length; rIdx++) {
+              const rLine = rowLines[rIdx];
+              if (rLine.trim() === ';;') {
                 columnsMarkdown.push(currentColLines.join('\n'));
-
-                builder.add(
-                  startPos,
-                  endPos,
-                  Decoration.replace({
-                    widget: new RowLayoutWidget(
-                      activePlugin || plugin,
-                      sourcePath,
-                      specs,
-                      columnsMarkdown,
-                      startPos
-                    ),
-                    block: true
-                  })
-                );
+                currentColLines = [];
+              } else {
+                currentColLines.push(rLine);
               }
             }
+            columnsMarkdown.push(currentColLines.join('\n'));
+
+            builder.add(
+              startPos,
+              endPos,
+              Decoration.replace({
+                widget: new RowLayoutWidget(
+                  activePlugin || plugin,
+                  sourcePath,
+                  specs,
+                  columnsMarkdown,
+                  startPos
+                ),
+                block: true
+              })
+            );
           }
         }
 

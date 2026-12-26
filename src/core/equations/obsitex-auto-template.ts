@@ -1,4 +1,4 @@
-import { Extension, Annotation, Transaction } from '@codemirror/state';
+import { Extension, Annotation } from '@codemirror/state';
 import { EditorView, ViewPlugin, ViewUpdate } from '@codemirror/view';
 
 export const DEFAULT_OBSITEX_TEMPLATE = `eq-prefix: A          # Prefix added to equation numbers (e.g., 'A' for (A1), (A2))
@@ -9,10 +9,49 @@ eq-continuity: false  # 'false' resets numbering to 1; 'true' continues counting
 
 const obsitexTemplateAnnotation = Annotation.define<boolean>();
 
+function isInsideOuterLongerFence(text: string, offset: number): boolean {
+  const before = text.slice(0, offset);
+  const lines = before.split(/\r?\n/);
+  let activeLen = 0;
+  let activeChar = '';
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    if (!activeChar) {
+      const m = trimmed.match(/^(`{4,}|~{3,})/);
+      if (m) {
+        activeChar = m[1][0];
+        activeLen = m[1].length;
+      }
+    } else {
+      const closeRe = new RegExp(`^${activeChar}{${activeLen},}[ \\t]*$`);
+      if (closeRe.test(trimmed)) {
+        activeChar = '';
+        activeLen = 0;
+      }
+    }
+  }
+  return activeChar !== '';
+}
+
+function isObsitexInsertionUpdate(update: ViewUpdate): boolean {
+  return update.transactions.some(tr => {
+    if (!tr.docChanged || tr.annotation(obsitexTemplateAnnotation)) return false;
+    let hasInsert = false;
+    tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+      if (inserted.length > 0) {
+        hasInsert = true;
+      }
+    });
+    return hasInsert;
+  });
+}
+
 /**
  * CodeMirror 6 extension that monitors empty ```obsitex``` code blocks and
  * populates them with default keys, values, and inline hints.
- * Strictly avoids modifying blocks that already contain content.
+ * Strictly avoids modifying blocks that already contain content, blocks inside
+ * outer 4+-backtick fences, or blocks being cleared via Backspace/Delete.
  */
 export function createObsitexAutoTemplatePlugin(): Extension {
   return ViewPlugin.fromClass(
@@ -24,10 +63,7 @@ export function createObsitexAutoTemplatePlugin(): Extension {
       }
 
       update(update: ViewUpdate) {
-        if (
-          update.docChanged &&
-          !update.transactions.some(tr => tr.annotation(obsitexTemplateAnnotation))
-        ) {
+        if (isObsitexInsertionUpdate(update)) {
           this.scheduleCheck(update.view);
         }
       }
@@ -45,6 +81,8 @@ export function createObsitexAutoTemplatePlugin(): Extension {
         const changes: { from: number; to: number; insert: string }[] = [];
 
         while ((match = blockRegex.exec(text)) !== null) {
+          if (isInsideOuterLongerFence(text, match.index)) continue;
+
           const innerContent = match[1];
           // Strictly only populate if inner content is empty (whitespace/newlines only)
           if (innerContent.trim() === '') {
@@ -67,7 +105,7 @@ export function createObsitexAutoTemplatePlugin(): Extension {
         if (changes.length > 0) {
           view.dispatch({
             changes,
-            annotations: [obsitexTemplateAnnotation.of(true), Transaction.addToHistory.of(false)]
+            annotations: [obsitexTemplateAnnotation.of(true)]
           });
         }
       }

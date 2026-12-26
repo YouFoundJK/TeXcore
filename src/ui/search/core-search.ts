@@ -3,6 +3,7 @@ import {
   Editor,
   EditorSuggestContext,
   Instruction,
+  KeymapEventHandler,
   Scope,
   SearchResult,
   TFile,
@@ -12,7 +13,7 @@ import {
   renderMath,
   sortSearchResults
 } from 'obsidian';
-import { showNotice, getSyncFileContent } from 'utils/obsidian';
+import { showNotice } from 'utils/obsidian';
 import LatexReferencer from 'main';
 import { EquationBlock } from 'types';
 import { LEAF_OPTION_TO_ARGS } from '../../settings/settings';
@@ -21,7 +22,9 @@ import { insertBlockIdIfNotExist } from 'utils/plugin';
 import { MathSearchModal } from './modal';
 import { ActiveNoteEquationProvider } from 'core/equations/provider-equation';
 import { parseObsitexConfig } from 'utils/obsitex';
-import { processActiveNoteEquations } from 'core/equations/numbering';
+import { getAllSupplementEquations } from 'core/equations/supplement-resolver';
+import { sanitizeTableMath, resetMathJaxLabels } from 'utils/math-table-sanitizer';
+import { hasMathBrTag } from 'utils/parse';
 
 export type ScoredEquationBlock = { match: SearchResult; block: EquationBlock };
 
@@ -40,6 +43,7 @@ export class ActiveNoteSearchCore {
   plugin: LatexReferencer;
   scope: Scope;
   provider: ActiveNoteEquationProvider;
+  private jumpHandler: KeymapEventHandler | null = null;
 
   constructor(public parent: SuggestParent) {
     this.plugin = parent.plugin;
@@ -48,8 +52,16 @@ export class ActiveNoteSearchCore {
     this.provider = new ActiveNoteEquationProvider(this.app);
   }
 
+  refreshScope(): void {
+    if (this.jumpHandler) {
+      this.scope.unregister(this.jumpHandler);
+      this.jumpHandler = null;
+    }
+    this.setScope();
+  }
+
   setScope() {
-    this.scope.register([this.plugin.settings.modifierToJump], 'Enter', () => {
+    this.jumpHandler = this.scope.register([this.plugin.settings.modifierToJump], 'Enter', () => {
       const item = this.parent.getSelectedItem();
       const file = this.app.vault.getAbstractFileByPath(item.$file);
       if (!(file instanceof TFile)) return;
@@ -72,6 +84,8 @@ export class ActiveNoteSearchCore {
           purpose: 'to jump'
         }
       ]);
+    } else {
+      this.parent.setInstructions([]);
     }
   }
 
@@ -81,36 +95,8 @@ export class ActiveNoteSearchCore {
     if (file && editor) {
       const content = editor.getValue();
       const localBlocks = this.provider.getEquations(file, content);
-
-      const obsitexConfig = parseObsitexConfig(content);
-      const supplements = obsitexConfig.supplements;
-      if (!supplements || Object.keys(supplements).length === 0) {
-        return localBlocks;
-      }
-
-      const suppBlocks: EquationBlock[] = [];
-      for (const [suppKey, alias] of Object.entries(supplements)) {
-        const suppFile = this.app.metadataCache.getFirstLinkpathDest(suppKey, file.path);
-        if (suppFile) {
-          const suppContent =
-            getSyncFileContent(this.app, suppFile) ?? (await this.app.vault.read(suppFile));
-
-          if (suppContent) {
-            const eqMap = processActiveNoteEquations(this.plugin, suppFile, suppContent);
-            for (const eq of eqMap.values()) {
-              const rawEqNo = eq.$printName ? eq.$printName.replace(/^\((.*)\)$/, '$1') : '';
-              const clone: EquationBlock = {
-                ...eq,
-                $supplementAlias: alias || undefined,
-                $isSupplement: true,
-                $printName: alias && rawEqNo ? `(${alias}-${rawEqNo})` : eq.$printName
-              };
-              suppBlocks.push(clone);
-            }
-          }
-        }
-      }
-      return [...localBlocks, ...suppBlocks];
+      const suppBlocks = await getAllSupplementEquations(this.plugin, file, content);
+      return suppBlocks.length > 0 ? [...localBlocks, ...suppBlocks] : localBlocks;
     }
     return [];
   }
@@ -185,15 +171,23 @@ export class ActiveNoteSearchCore {
       cls: 'math-booster-search-item-description'
     });
     if (this.plugin.settings.renderMathInSuggestion) {
-      const mjxContainerEl = renderMath(block.$mathText, true);
+      let mathPreview = block.$mathText;
+      if (hasMathBrTag(mathPreview) || /&(?:lt|gt);/i.test(mathPreview)) {
+        mathPreview = sanitizeTableMath(mathPreview)
+          .cleanLatex.replace(/&lt;/gi, '<')
+          .replace(/&gt;/gi, '>');
+      }
+      resetMathJaxLabels(baseEl.ownerDocument.defaultView);
+      const mjxContainerEl = renderMath(mathPreview, true);
       baseEl.insertBefore(mjxContainerEl, smallEl);
     } else {
-      const mathTextEl = createDiv({ text: block.$mathText });
+      const mathTextEl = baseEl.ownerDocument.createElement('div');
+      mathTextEl.textContent = block.$mathText;
       baseEl.insertBefore(mathTextEl, smallEl);
     }
   }
 
-  selectSuggestion(item: EquationBlock, evt: MouseEvent | KeyboardEvent): void {
+  selectSuggestion(item: EquationBlock, _evt: MouseEvent | KeyboardEvent): void {
     void this.selectSuggestionImpl(item);
     void finishRenderMath();
   }
@@ -202,16 +196,16 @@ export class ActiveNoteSearchCore {
     const context = this.parent.getContext();
     if (!context) return;
     const file = this.app.vault.getAbstractFileByPath(block.$file);
+    if (!(file instanceof TFile)) return;
     const cache = this.app.metadataCache.getCache(block.$file);
-    if (!(file instanceof TFile) || !cache) return;
 
     const { editor, start, end } = context;
     const activeFile = this.app.workspace.getActiveFile();
-    const isLocal = activeFile && block.$file === activeFile.path;
+    const isLocal = Boolean(activeFile && block.$file === activeFile.path);
 
     const result = await insertBlockIdIfNotExist(this.plugin, file, cache, block);
     if (result) {
-      const { id, lineAdded } = result;
+      const { id, lineAdded, charDelta } = result;
       let link: string;
       if (!isLocal && activeFile) {
         const linkpath = this.app.metadataCache.fileToLinktext(file, activeFile.path);
@@ -220,14 +214,18 @@ export class ActiveNoteSearchCore {
         link = `[[#^${id}]]`;
       }
       const insertText = link + (this.plugin.settings.insertSpace ? ' ' : '');
-      const lineOffset = isLocal ? lineAdded : 0;
+      const isBeforeCursorLine = isLocal && block.$pos.end.line < start.line;
+      const isSameLineBeforeCursor =
+        isLocal && block.$pos.end.line === start.line && block.$pos.end.col <= start.ch;
+      const lineOffset = isBeforeCursorLine ? lineAdded : 0;
+      const chOffset = isSameLineBeforeCursor ? charDelta : 0;
       editor.replaceRange(
         insertText,
-        { line: start.line + lineOffset, ch: start.ch },
-        { line: end.line + lineOffset, ch: end.ch }
+        { line: start.line + lineOffset, ch: start.ch + chOffset },
+        { line: end.line + lineOffset, ch: end.ch + chOffset }
       );
     } else {
-      showNotice(`${this.plugin.manifest.name}: Failed to read cache. Retry again later.`, 5000);
+      showNotice(`${this.plugin.manifest.name}: Failed to insert equation ID. Retry again.`, 5000);
     }
   }
 }

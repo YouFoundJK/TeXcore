@@ -1,69 +1,46 @@
 /**
- * DOM Observer for Callout Equation Links
+ * DOM Observer for Callout & Table Equation Links
  *
- * When Obsidian renders a callout in Live Preview (cursor leaves the callout),
- * it replaces the CodeMirror content with a native HTML Block Widget. This
- * native rendering bypasses MarkdownPostProcessor hooks, so our equation link
- * rendering never fires.
- *
- * Additionally, Obsidian copies the 'math-link-processed' class from the
- * CodeMirror state into the callout HTML, which means we must strip it
- * before reprocessing.
- *
- * This observer watches for DOM mutations and manually processes equation
- * links inside dynamically rendered callout blocks. It also performs an
- * initial scan on setup to catch callouts rendered before the cache was ready.
+ * When Obsidian renders a callout or table widget in Live Preview, it replaces
+ * CodeMirror content with a native HTML Block Widget bypassing inline ViewPlugins
+ * and MarkdownPostProcessor hooks. This observer watches all workspace windows
+ * (including popouts), re-evaluates equation links in callouts and tables, and
+ * sanitizes table math errors without blocking or leaking timers.
  */
 
-import { MarkdownView } from 'obsidian';
-import LatexReferencer from 'main';
+import type LatexReferencer from 'main';
 import { processInternalLink } from './reading-view-linker';
 import { fixMathBrInContainer } from '../equations/reading-view-equations';
 import { enhanceHtmlTablesInContainer } from '../../features/table-merge/html-table-renderer';
+import { isHtmlElement } from 'utils/obsidian';
+import { registerWindowTracker, resolveDomSourcePath } from 'utils/cm-utils';
 
-/**
- * Process all equation links within a given HTML element, stripping any
- * stale 'math-link-processed' class and reprocessing them.
- */
 function processEquationLinksInElement(node: HTMLElement, plugin: LatexReferencer): void {
-  let sourcePath: string | undefined = undefined;
+  let sourcePath: string | undefined;
 
-  const resolveSourcePath = () => {
-    if (sourcePath) return;
-    const leaves = plugin.app.workspace.getLeavesOfType('markdown');
-    for (const leaf of leaves) {
-      if (leaf.view.containerEl.contains(node)) {
-        sourcePath = (leaf.view as MarkdownView).file?.path;
-        break;
-      }
-    }
+  const ensureSourcePath = () => {
     if (!sourcePath) {
-      const active = plugin.app.workspace.getActiveViewOfType(MarkdownView);
-      sourcePath = active?.file?.path;
+      sourcePath = resolveDomSourcePath(node, plugin.app);
     }
   };
 
-  const equationLinks = node.querySelectorAll?.('a.internal-link');
+  const equationLinks = node.querySelectorAll?.<HTMLAnchorElement>('a.internal-link');
   if (equationLinks && equationLinks.length > 0) {
-    for (let i = 0; i < equationLinks.length; i++) {
-      const link = equationLinks[i];
+    for (const link of Array.from(equationLinks)) {
       const dataHref = link.getAttribute('data-href');
       if (dataHref && dataHref.includes('#^eq-')) {
-        link.classList.remove('math-link-processed');
-        resolveSourcePath();
+        ensureSourcePath();
         if (sourcePath) {
-          processInternalLink(link as HTMLAnchorElement, plugin, sourcePath);
+          processInternalLink(link, plugin, sourcePath);
         }
       }
     }
   }
 
-  // The node itself could be the link
   if (node.matches && node.matches('a.internal-link')) {
-    const dataHref = (node as HTMLAnchorElement).getAttribute('data-href');
+    const dataHref = node.getAttribute('data-href');
     if (dataHref && dataHref.includes('#^eq-')) {
-      node.classList.remove('math-link-processed');
-      resolveSourcePath();
+      ensureSourcePath();
       if (sourcePath) {
         processInternalLink(node as HTMLAnchorElement, plugin, sourcePath);
       }
@@ -71,100 +48,144 @@ function processEquationLinksInElement(node: HTMLElement, plugin: LatexReference
   }
 }
 
-/**
- * Scan all existing callout blocks in the DOM and process any equation links.
- * This handles callouts that were rendered before the equation cache was ready
- * (e.g., on initial page load).
- */
-function scanExistingCallouts(plugin: LatexReferencer): void {
-  const calloutBlocks = activeDocument.querySelectorAll('.cm-embed-block.cm-callout');
-  for (const block of calloutBlocks) {
-    if (block.instanceOf(HTMLElement)) {
+function scanExistingCallouts(doc: Document, plugin: LatexReferencer): void {
+  const calloutBlocks = doc.querySelectorAll('.cm-embed-block.cm-callout');
+  for (const block of Array.from(calloutBlocks)) {
+    if (isHtmlElement(block)) {
       processEquationLinksInElement(block, plugin);
     }
   }
 }
 
-/**
- * Scan all existing table blocks in the DOM and fix any broken equation formatting
- * as well as enhance any unrendered HTML tables.
- */
-function scanExistingTables(plugin: LatexReferencer): void {
-  const tableBlocks = activeDocument.querySelectorAll('.cm-table-widget, .markdown-rendered table');
-  for (const block of tableBlocks) {
-    if (block.instanceOf(HTMLElement)) {
+function scanExistingTables(doc: Document, plugin: LatexReferencer): void {
+  const tableBlocks = doc.querySelectorAll('.cm-table-widget, .markdown-rendered table');
+  for (const block of Array.from(tableBlocks)) {
+    if (isHtmlElement(block)) {
+      processEquationLinksInElement(block, plugin);
       void enhanceHtmlTablesInContainer(block, plugin);
       fixMathBrInContainer(block);
     }
   }
 }
 
+function scanDocument(doc: Document, plugin: LatexReferencer): void {
+  scanExistingCallouts(doc, plugin);
+  scanExistingTables(doc, plugin);
+}
+
 /**
- * Sets up a MutationObserver on activeDocument.body to detect callout rendering
- * and reprocess equation links within them. Also performs an initial scan
- * after a delay to catch callouts rendered before the cache was ready.
- *
- * @param plugin - The LatexReferencer plugin instance
- * @returns A cleanup function that disconnects the observer
+ * Sets up multi-window MutationObservers to detect callout & table rendering
+ * and reprocess equation links within them.
  */
 export function setupDOMObserver(plugin: LatexReferencer): () => void {
-  const observer = new MutationObserver(mutations => {
-    const nodesToFix: HTMLElement[] = [];
-    for (const mutation of mutations) {
-      if (mutation.type === 'childList') {
-        for (const node of mutation.addedNodes) {
-          if (node.instanceOf(HTMLElement)) {
-            processEquationLinksInElement(node, plugin);
-            const mightContainMath =
-              node.matches?.('.cm-table-widget, table, .math, mjx-container, mjx-merror') ||
-              node.querySelector?.('.cm-table-widget, table, .math, mjx-container, mjx-merror') !==
-                null;
-            if (mightContainMath) {
-              nodesToFix.push(node);
-            }
+  const trackedDocs = new Set<Document>();
+  const pendingTimeouts = new Set<{ win: Window; id: number }>();
+  const pendingRafs = new Map<Window, number>();
+  const pendingNodesByWin = new Map<Window, Set<HTMLElement>>();
+
+  const scheduleTimeout = (win: Window, fn: () => void, ms: number) => {
+    const entry = { win, id: 0 };
+    entry.id = win.setTimeout(() => {
+      pendingTimeouts.delete(entry);
+      fn();
+    }, ms);
+    pendingTimeouts.add(entry);
+  };
+
+  const cleanupWindows = registerWindowTracker(plugin, win => {
+    const doc = win.document;
+    trackedDocs.add(doc);
+    const pendingNodes = new Set<HTMLElement>();
+    pendingNodesByWin.set(win, pendingNodes);
+
+    const observer = new MutationObserver(mutations => {
+      let addedAny = false;
+      for (const mutation of mutations) {
+        if (mutation.type !== 'childList') continue;
+        for (const node of Array.from(mutation.addedNodes)) {
+          if (!isHtmlElement(node)) continue;
+          processEquationLinksInElement(node, plugin);
+          const mightContainMath =
+            node.matches?.('.cm-table-widget, table, .math, mjx-container, mjx-merror') ||
+            node.querySelector?.('.cm-table-widget, table, .math, mjx-container, mjx-merror') !==
+              null;
+          if (mightContainMath) {
+            pendingNodes.add(node);
+            addedAny = true;
           }
         }
       }
-    }
-    if (nodesToFix.length > 0) {
-      window.requestAnimationFrame(() => {
-        for (const node of nodesToFix) {
-          if (node.isConnected) {
-            void enhanceHtmlTablesInContainer(node, plugin);
-            fixMathBrInContainer(node);
+
+      if (addedAny && !pendingRafs.has(win)) {
+        const rafId = win.requestAnimationFrame(() => {
+          pendingRafs.delete(win);
+          const batch = Array.from(pendingNodes);
+          pendingNodes.clear();
+          for (const node of batch) {
+            if (node.isConnected) {
+              processEquationLinksInElement(node, plugin);
+              void enhanceHtmlTablesInContainer(node, plugin);
+              fixMathBrInContainer(node);
+            }
           }
-        }
-      });
-      // Additional delayed check to catch asynchronous MathJax typesetting in Live Preview tables
-      window.setTimeout(() => {
-        for (const node of nodesToFix) {
-          if (node.isConnected) {
-            void enhanceHtmlTablesInContainer(node, plugin);
-            fixMathBrInContainer(node);
-          }
-        }
-      }, 120);
-    }
+          scheduleTimeout(
+            win,
+            () => {
+              for (const node of batch) {
+                if (node.isConnected) {
+                  processEquationLinksInElement(node, plugin);
+                  void enhanceHtmlTablesInContainer(node, plugin);
+                  fixMathBrInContainer(node);
+                }
+              }
+            },
+            120
+          );
+        });
+        pendingRafs.set(win, rafId);
+      }
+    });
+
+    observer.observe(doc.body, { childList: true, subtree: true });
+    scheduleTimeout(win, () => scanDocument(doc, plugin), 250);
+
+    return () => {
+      observer.disconnect();
+      trackedDocs.delete(doc);
+      pendingNodes.clear();
+      pendingNodesByWin.delete(win);
+      const rafId = pendingRafs.get(win);
+      if (rafId !== undefined) {
+        win.cancelAnimationFrame(rafId);
+        pendingRafs.delete(win);
+      }
+    };
   });
 
-  observer.observe(activeDocument.body, { childList: true, subtree: true });
-
-  // Initial scan: process callouts and tables that were rendered before the observer
-  // started or before the equation cache was ready. We use onLayoutReady
-  // to ensure the DOM is fully initialized, plus a small delay.
-  plugin.app.workspace.onLayoutReady(() => {
-    window.setTimeout(() => {
-      scanExistingCallouts(plugin);
-      scanExistingTables(plugin);
-    }, 1000);
-  });
+  const scanAllDocs = () => {
+    for (const doc of trackedDocs) {
+      scanDocument(doc, plugin);
+    }
+  };
 
   const leafChangeRef = plugin.app.workspace.on('active-leaf-change', () => {
-    window.setTimeout(() => scanExistingTables(plugin), 200);
+    scheduleTimeout(window, scanAllDocs, 150);
+  });
+  const fileOpenRef = plugin.app.workspace.on('file-open', () => {
+    scheduleTimeout(window, scanAllDocs, 150);
+  });
+  const unsubscribeCache = plugin.vaultCache?.onUpdate(() => {
+    scheduleTimeout(window, scanAllDocs, 50);
   });
 
   return () => {
-    observer.disconnect();
+    cleanupWindows();
     plugin.app.workspace.offref(leafChangeRef);
+    plugin.app.workspace.offref(fileOpenRef);
+    unsubscribeCache?.();
+    for (const entry of pendingTimeouts) {
+      entry.win.clearTimeout(entry.id);
+    }
+    pendingTimeouts.clear();
   };
 }

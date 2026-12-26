@@ -33,7 +33,7 @@ describe('CustomCalloutManager & formatColorToRgb', () => {
     });
 
     afterEach(() => {
-      const existing = document.getElementById('obsitexcore-custom-callouts');
+      const existing = document.getElementById('texcore-custom-callouts');
       if (existing) existing.remove();
     });
 
@@ -77,9 +77,9 @@ describe('CustomCalloutManager & formatColorToRgb', () => {
         'lucide-bookmark'
       );
 
-      // Check dynamic <style id="obsitexcore-custom-callouts">
+      // Check dynamic <style id="texcore-custom-callouts">
       const injectedStyleTag = document.getElementById(
-        'obsitexcore-custom-callouts'
+        'texcore-custom-callouts'
       ) as HTMLStyleElement;
       expect(injectedStyleTag).not.toBeNull();
       const css = injectedStyleTag.textContent || '';
@@ -112,11 +112,11 @@ describe('CustomCalloutManager & formatColorToRgb', () => {
 
       const manager = new CustomCalloutManager(mockPlugin);
       manager.updateStyles();
-      expect(document.getElementById('obsitexcore-custom-callouts')).not.toBeNull();
+      expect(document.getElementById('texcore-custom-callouts')).not.toBeNull();
 
       manager.removeStyles();
       expect(document.body.style.getPropertyValue('--callout-color-cite')).toBe('');
-      expect(document.getElementById('obsitexcore-custom-callouts')).toBeNull();
+      expect(document.getElementById('texcore-custom-callouts')).toBeNull();
     });
   });
 });

@@ -1,4 +1,6 @@
-import { type TikzEditorContext } from '../types';
+import { setIcon } from 'obsidian';
+import { type EditorElement, type TikzEditorContext } from '../types';
+import { normalizeHexColor } from '../../../utils/color';
 
 export class RightSidebar {
   constructor(
@@ -19,12 +21,7 @@ export class RightSidebar {
     });
 
     const editSpan = editTabBtn.createSpan({ cls: 'tab-icon' });
-    const editParser = new DOMParser();
-    const editDoc = editParser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="10" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg> `,
-      'image/svg+xml'
-    );
-    editSpan.appendChild(activeDocument.importNode(editDoc.documentElement, true));
+    setIcon(editSpan, 'sliders-horizontal');
     editTabBtn.onclick = () => {
       this.context.switchTab('edit');
     };
@@ -35,12 +32,7 @@ export class RightSidebar {
     });
 
     const codeSpan = codeTabBtn.createSpan({ cls: 'tab-icon' });
-    const codeParser = new DOMParser();
-    const codeDoc = codeParser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg> `,
-      'image/svg+xml'
-    );
-    codeSpan.appendChild(activeDocument.importNode(codeDoc.documentElement, true));
+    setIcon(codeSpan, 'code');
     codeTabBtn.onclick = () => {
       this.context.switchTab('code');
     };
@@ -54,6 +46,20 @@ export class RightSidebar {
 
       if (selectedElements.length === 1) {
         const selectedElement = selectedElements[0];
+        const selectedId = selectedElement.id;
+        const getLive = (): EditorElement | undefined =>
+          this.context.getElements().find(e => e.id === selectedId);
+        const updateLive = (
+          updater: (el: EditorElement) => EditorElement,
+          saveHistory = false
+        ): EditorElement | undefined => {
+          const live = getLive();
+          if (!live) return undefined;
+          const next = updater(live);
+          this.context.handleUpdateElement(next, saveHistory);
+          return next;
+        };
+
         const editPanel = tabContent.createDiv({ cls: 'edit-panel' });
 
         const titleDiv = editPanel.createDiv({ cls: 'section-title' });
@@ -71,18 +77,26 @@ export class RightSidebar {
           value: selectedElement.label,
           attr: { id: 'label-input', placeholder: 'Text or $LaTeX$' }
         });
-        const hintEl = labelGroup.createEl('div', {
+        labelGroup.createDiv({
+          cls: 'texcore-tikz-hint',
           text: 'Pure text, or use $...$ for LaTeX (e.g. $\\frac{1}{2}$)'
         });
-        hintEl.setCssStyles({ fontSize: '0.78em', color: 'var(--text-muted)', marginTop: '4px' });
 
         labelInput.oninput = () => {
-          selectedElement.label = labelInput.value;
-          selectedElement.style.math =
-            selectedElement.label.includes('$') || /\\[a-zA-Z]+|[_^]/.test(selectedElement.label);
-          this.context.handleUpdateElement(selectedElement, false);
+          const val = labelInput.value;
+          updateLive(
+            el => ({
+              ...el,
+              label: val,
+              style: {
+                ...el.style,
+                math: val.includes('$') || /\\[a-zA-Z]+|[_^]/.test(val)
+              }
+            }),
+            false
+          );
           if (mathBtn) {
-            if (selectedElement.label.includes('$')) {
+            if (val.includes('$')) {
               mathBtn.addClass('active');
             } else {
               mathBtn.removeClass('active');
@@ -107,28 +121,41 @@ export class RightSidebar {
           value: currentFontSize.toString(),
           attr: { id: 'font-size-slider', min: '6', max: '36', step: '1' }
         });
-        fontSlider.setCssStyles({ flex: '1' });
+        fontSlider.addClass('texcore-tikz-flex-1');
         fontSlider.oninput = () => {
           const size = parseInt(fontSlider.value) || 12;
           fontLabel.textContent = `Text size (${size} pt)`;
-          selectedElement.style.fontSize = size;
-          this.context.handleUpdateElement(selectedElement, false);
+          updateLive(el => ({ ...el, style: { ...el.style, fontSize: size } }), false);
         };
         fontSlider.onchange = () => {
           this.context.saveHistoryState();
         };
 
-        const colorPickerWrap = fontColorRow.createDiv({ cls: 'color-picker-wrap' });
+        const colorPickerWrap = fontColorRow.createDiv({ cls: 'color-picker-wrap row gap' });
+        const normalizedSingleColor = normalizeHexColor(selectedElement.style.color);
         const colorInput = colorPickerWrap.createEl('input', {
           type: 'color',
-          value: /^#[0-9a-f]{6}$/i.test(selectedElement.style.color)
-            ? selectedElement.style.color
-            : '#f8e7ad'
+          value: normalizedSingleColor ?? '#808080'
         });
+        const autoColorBtn = colorPickerWrap.createEl('button', {
+          cls: `preset-btn${!selectedElement.style.color ? ' active' : ''}`,
+          text: 'Auto',
+          title: 'Reset to theme default color'
+        });
+        autoColorBtn.onclick = () => {
+          updateLive(
+            el => ({ ...el, style: { ...el.style, color: '', rawColor: undefined } }),
+            true
+          );
+          this.context.renderRightSidebar();
+        };
         colorInput.oninput = () => {
-          selectedElement.style.color = colorInput.value;
-          selectedElement.style.rawColor = undefined;
-          this.context.handleUpdateElement(selectedElement, false);
+          const val = colorInput.value;
+          autoColorBtn.removeClass('active');
+          updateLive(
+            el => ({ ...el, style: { ...el.style, color: val, rawColor: undefined } }),
+            false
+          );
         };
         colorInput.onchange = () => {
           this.context.saveHistoryState();
@@ -144,10 +171,8 @@ export class RightSidebar {
           btn.onclick = () => {
             fontSlider.value = pt.toString();
             fontLabel.textContent = `Text size (${pt} pt)`;
-            this.context.handleUpdateElement({
-              ...selectedElement,
-              style: { ...selectedElement.style, fontSize: pt }
-            });
+            updateLive(el => ({ ...el, style: { ...el.style, fontSize: pt } }), true);
+            this.context.renderRightSidebar();
           };
         });
 
@@ -171,8 +196,7 @@ export class RightSidebar {
         thicknessSlider.oninput = () => {
           const val = parseFloat(thicknessSlider.value) || 1.0;
           thicknessLabel.textContent = `Thickness (${val} pt)`;
-          selectedElement.style.thickness = val;
-          this.context.handleUpdateElement(selectedElement, false);
+          updateLive(el => ({ ...el, style: { ...el.style, thickness: val } }), false);
         };
         thicknessSlider.onchange = () => {
           this.context.saveHistoryState();
@@ -192,26 +216,34 @@ export class RightSidebar {
             cls: `preset-btn${currentDir === 'right' ? ' active' : ''}`,
             text: 'Right ( } )'
           });
-          rightBtn.setCssStyles({ flex: '1' });
+          rightBtn.addClass('texcore-tikz-flex-1');
           rightBtn.onclick = () => {
-            this.context.handleUpdateElement({
-              ...selectedElement,
-              name: 'Right bracket',
-              style: { ...selectedElement.style, bracketDirection: 'right' }
-            });
+            updateLive(
+              el => ({
+                ...el,
+                name: 'Right bracket',
+                style: { ...el.style, bracketDirection: 'right' }
+              }),
+              true
+            );
+            this.context.renderRightSidebar();
           };
 
           const leftBtn = dirRow.createEl('button', {
             cls: `preset-btn${currentDir === 'left' ? ' active' : ''}`,
             text: 'Left ( { )'
           });
-          leftBtn.setCssStyles({ flex: '1' });
+          leftBtn.addClass('texcore-tikz-flex-1');
           leftBtn.onclick = () => {
-            this.context.handleUpdateElement({
-              ...selectedElement,
-              name: 'Left bracket',
-              style: { ...selectedElement.style, bracketDirection: 'left' }
-            });
+            updateLive(
+              el => ({
+                ...el,
+                name: 'Left bracket',
+                style: { ...el.style, bracketDirection: 'left' }
+              }),
+              true
+            );
+            this.context.renderRightSidebar();
           };
 
           // Depth / Amplitude slider
@@ -229,8 +261,7 @@ export class RightSidebar {
           ampSlider.oninput = () => {
             const val = parseInt(ampSlider.value) || 16;
             ampLabel.textContent = `Bracket depth (${val} px)`;
-            selectedElement.style.bracketAmplitude = val;
-            this.context.handleUpdateElement(selectedElement, false);
+            updateLive(el => ({ ...el, style: { ...el.style, bracketAmplitude: val } }), false);
           };
           ampSlider.onchange = () => {
             this.context.saveHistoryState();
@@ -289,10 +320,13 @@ export class RightSidebar {
           title: 'Bold'
         });
         boldBtn.onclick = () => {
+          const live = this.context.getElements().find(e => e.id === selectedElement.id);
+          if (!live) return;
           this.context.handleUpdateElement({
-            ...selectedElement,
-            style: { ...selectedElement.style, bold: !selectedElement.style.bold }
+            ...live,
+            style: { ...live.style, bold: !live.style.bold }
           });
+          this.context.renderRightSidebar();
         };
 
         const italicBtn = styleBtnsRow.createEl('button', {
@@ -301,10 +335,13 @@ export class RightSidebar {
           title: 'Italic'
         });
         italicBtn.onclick = () => {
+          const live = this.context.getElements().find(e => e.id === selectedElement.id);
+          if (!live) return;
           this.context.handleUpdateElement({
-            ...selectedElement,
-            style: { ...selectedElement.style, italic: !selectedElement.style.italic }
+            ...live,
+            style: { ...live.style, italic: !live.style.italic }
           });
+          this.context.renderRightSidebar();
         };
 
         mathBtn = styleBtnsRow.createEl('button', {
@@ -370,9 +407,28 @@ export class RightSidebar {
         };
 
         slider.oninput = () => {
+          const live = this.context.getElements().find(e => e.id === selectedElement.id);
+          if (!live) return;
           const angle = parseInt(slider.value) || 0;
           rotationLabel.textContent = `Rotation (${angle} deg)`;
-          applyRotation(angle);
+          if (live.type === 'wire' && live.x2 !== undefined && live.y2 !== undefined) {
+            const len = Math.hypot(live.x2 - live.x, live.y2 - live.y);
+            const rad = (angle * Math.PI) / 180;
+            this.context.handleUpdateElement(
+              {
+                ...live,
+                rotation: angle,
+                x2: Math.round(live.x + len * Math.cos(rad)),
+                y2: Math.round(live.y + len * Math.sin(rad))
+              },
+              false
+            );
+          } else {
+            this.context.handleUpdateElement({ ...live, rotation: angle }, false);
+          }
+        };
+        slider.onchange = () => {
+          this.context.saveHistoryState();
         };
 
         // Presets row
@@ -422,12 +478,17 @@ export class RightSidebar {
             attr: { id: 'radius-slider', min: minRadius, max: maxRadius, step: stepRadius }
           });
           radiusSlider.oninput = () => {
+            const live = this.context.getElements().find(e => e.id === selectedElement.id);
+            if (!live) return;
             const rad = parseFloat(radiusSlider.value) || 2.0;
             radiusLabel.textContent = `Radius (${rad} pt)`;
-            this.context.handleUpdateElement({
-              ...selectedElement,
-              radius: rad
-            });
+            this.context.handleUpdateElement(
+              {
+                ...live,
+                radius: rad
+              },
+              false
+            );
           };
           radiusSlider.onchange = () => {
             this.context.saveHistoryState();
@@ -437,14 +498,8 @@ export class RightSidebar {
         // 5. Delete element
         const deleteWrap = editPanel.createDiv({ cls: 'delete-btn-wrap' });
         const deleteBtn = deleteWrap.createEl('button', { cls: 'delete-btn' });
-
-        const deleteParser = new DOMParser();
-        const deleteDoc = deleteParser.parseFromString(
-          `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>`,
-          'image/svg+xml'
-        );
-        deleteBtn.appendChild(activeDocument.importNode(deleteDoc.documentElement, true));
-        deleteBtn.createSpan({ text: ' Delete Element' });
+        setIcon(deleteBtn, 'trash-2');
+        deleteBtn.createSpan({ text: 'Delete element' });
         deleteBtn.onclick = () => {
           this.context.handleDeleteElement(selectedElement.id);
         };
@@ -456,6 +511,17 @@ export class RightSidebar {
         titleDiv.createSpan({ cls: 'comp-name', text: `(${selectedElements.length})` });
 
         const firstElement = selectedElements[0];
+        const selectedIdSet = new Set(selectedElements.map(el => el.id));
+        const getLiveSelected = (): EditorElement[] =>
+          this.context.getElements().filter(el => selectedIdSet.has(el.id));
+        const updateLiveSelected = (
+          updater: (el: EditorElement) => EditorElement,
+          saveHistory = false
+        ) => {
+          const live = getLiveSelected();
+          if (live.length === 0) return;
+          this.context.handleUpdateElements(live.map(updater), saveHistory);
+        };
 
         // Shared Style Properties (Color, Thickness, Styles)
         const fontColorGroup = editPanel.createDiv({ cls: 'control-group' });
@@ -471,33 +537,41 @@ export class RightSidebar {
           value: currentFontSize.toString(),
           attr: { id: 'multi-font-size-slider', min: '6', max: '36', step: '1' }
         });
-        fontSlider.setCssStyles({ flex: '1' });
+        fontSlider.addClass('texcore-tikz-flex-1');
         fontSlider.oninput = () => {
           const size = parseInt(fontSlider.value) || 12;
           fontLabel.textContent = `Text size (${size} pt)`;
-          const updated = selectedElements.map(el => ({
-            ...el,
-            style: { ...el.style, fontSize: size }
-          }));
-          this.context.handleUpdateElements(updated, false);
+          updateLiveSelected(el => ({ ...el, style: { ...el.style, fontSize: size } }), false);
         };
         fontSlider.onchange = () => {
           this.context.saveHistoryState();
         };
 
-        const colorPickerWrap = fontColorRow.createDiv({ cls: 'color-picker-wrap' });
+        const colorPickerWrap = fontColorRow.createDiv({ cls: 'color-picker-wrap row gap' });
+        const normalizedFirstColor = normalizeHexColor(firstElement.style.color);
         const colorInput = colorPickerWrap.createEl('input', {
           type: 'color',
-          value: /^#[0-9a-f]{6}$/i.test(firstElement.style.color)
-            ? firstElement.style.color
-            : '#f8e7ad'
+          value: normalizedFirstColor ?? '#808080'
         });
+        const autoColorBtn = colorPickerWrap.createEl('button', {
+          cls: `preset-btn${!firstElement.style.color ? ' active' : ''}`,
+          text: 'Auto',
+          title: 'Reset to theme default color'
+        });
+        autoColorBtn.onclick = () => {
+          updateLiveSelected(
+            el => ({ ...el, style: { ...el.style, color: '', rawColor: undefined } }),
+            true
+          );
+          this.context.renderRightSidebar();
+        };
         colorInput.oninput = () => {
-          const updated = selectedElements.map(el => ({
-            ...el,
-            style: { ...el.style, color: colorInput.value, rawColor: undefined }
-          }));
-          this.context.handleUpdateElements(updated, false);
+          const val = colorInput.value;
+          autoColorBtn.removeClass('active');
+          updateLiveSelected(
+            el => ({ ...el, style: { ...el.style, color: val, rawColor: undefined } }),
+            false
+          );
         };
         colorInput.onchange = () => {
           this.context.saveHistoryState();
@@ -513,11 +587,8 @@ export class RightSidebar {
           btn.onclick = () => {
             fontSlider.value = pt.toString();
             fontLabel.textContent = `Text size (${pt} pt)`;
-            const updated = selectedElements.map(el => ({
-              ...el,
-              style: { ...el.style, fontSize: pt }
-            }));
-            this.context.handleUpdateElements(updated, true);
+            updateLiveSelected(el => ({ ...el, style: { ...el.style, fontSize: pt } }), true);
+            this.context.renderRightSidebar();
           };
         });
 
@@ -535,11 +606,7 @@ export class RightSidebar {
         thicknessSlider.oninput = () => {
           const val = parseFloat(thicknessSlider.value) || 1.0;
           thicknessLabel.textContent = `Thickness (${val} pt)`;
-          const updated = selectedElements.map(el => ({
-            ...el,
-            style: { ...el.style, thickness: val }
-          }));
-          this.context.handleUpdateElements(updated, false);
+          updateLiveSelected(el => ({ ...el, style: { ...el.style, thickness: val } }), false);
         };
         thicknessSlider.onchange = () => {
           this.context.saveHistoryState();
@@ -589,12 +656,10 @@ export class RightSidebar {
           title: 'Bold'
         });
         boldBtn.onclick = () => {
-          const val = !firstElement.style.bold;
-          const updated = selectedElements.map(el => ({
-            ...el,
-            style: { ...el.style, bold: val }
-          }));
-          this.context.handleUpdateElements(updated);
+          const live = getLiveSelected();
+          const val = !live[0]?.style.bold;
+          updateLiveSelected(el => ({ ...el, style: { ...el.style, bold: val } }), true);
+          this.context.renderRightSidebar();
         };
 
         const italicBtn = styleBtnsRow.createEl('button', {
@@ -603,12 +668,10 @@ export class RightSidebar {
           title: 'Italic'
         });
         italicBtn.onclick = () => {
-          const val = !firstElement.style.italic;
-          const updated = selectedElements.map(el => ({
-            ...el,
-            style: { ...el.style, italic: val }
-          }));
-          this.context.handleUpdateElements(updated);
+          const live = getLiveSelected();
+          const val = !live[0]?.style.italic;
+          updateLiveSelected(el => ({ ...el, style: { ...el.style, italic: val } }), true);
+          this.context.renderRightSidebar();
         };
 
         const hasDollar = selectedElements.some(el => el.label.includes('$'));
@@ -646,14 +709,8 @@ export class RightSidebar {
         // Delete elements
         const deleteWrap = editPanel.createDiv({ cls: 'delete-btn-wrap' });
         const deleteBtn = deleteWrap.createEl('button', { cls: 'delete-btn' });
-
-        const deleteParser = new DOMParser();
-        const deleteDoc = deleteParser.parseFromString(
-          `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>`,
-          'image/svg+xml'
-        );
-        deleteBtn.appendChild(activeDocument.importNode(deleteDoc.documentElement, true));
-        deleteBtn.createSpan({ text: ' Delete All Selected' });
+        setIcon(deleteBtn, 'trash-2');
+        deleteBtn.createSpan({ text: 'Delete all selected' });
         deleteBtn.onclick = () => {
           this.context.handleDeleteElements(selectedElements.map(el => el.id));
         };
@@ -690,7 +747,7 @@ export class RightSidebar {
         const tip = editPanel.createEl('p', {
           text: 'Click and drag on the canvas to draw a wire with the selected style.'
         });
-        tip.setCssStyles({ color: 'var(--text-muted)', fontSize: '0.85em', marginTop: '12px' });
+        tip.addClass('texcore-tikz-tip');
       } else {
         const emptyState = tabContent.createDiv({ cls: 'empty-state' });
         emptyState.createEl('p', {
@@ -700,7 +757,7 @@ export class RightSidebar {
     } else {
       // Code tab
       const codePanel = tabContent.createDiv({ cls: 'code-panel' });
-      codePanel.createDiv({ cls: 'section-title', text: 'Generated TikZ Code' });
+      codePanel.createDiv({ cls: 'section-title', text: 'Generated TikZ code' });
 
       const textArea = codePanel.createEl('textarea');
       textArea.value = this.context.getEditableCode();
@@ -712,14 +769,8 @@ export class RightSidebar {
 
       const codeActions = codePanel.createDiv({ cls: 'code-actions' });
       const copyBtn = codeActions.createEl('button', { cls: 'action-btn secondary' });
-
-      const copyParser = new DOMParser();
-      const copyDoc = copyParser.parseFromString(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
-        'image/svg+xml'
-      );
-      copyBtn.appendChild(activeDocument.importNode(copyDoc.documentElement, true));
-      copyBtn.createSpan({ text: ' Copy Code' });
+      setIcon(copyBtn, 'copy');
+      copyBtn.createSpan({ text: 'Copy code' });
       copyBtn.onclick = () => {
         if (this.context.isCodeDirty()) {
           void navigator.clipboard.writeText(this.context.getEditableCode());
@@ -728,7 +779,27 @@ export class RightSidebar {
         }
       };
 
-      // Update button is now in the header next to the close button
+      const previewBtn = codeActions.createEl('button', { cls: 'action-btn secondary' });
+      setIcon(previewBtn, 'eye');
+      previewBtn.createSpan({ text: 'Preview rendered diagram' });
+      const previewContainer = codePanel.createDiv({ cls: 'block-language-tikz' });
+      previewBtn.onclick = () => {
+        previewContainer.empty();
+        previewContainer.createDiv({ text: 'Rendering TikZ diagram...' });
+        const source = this.context.getEditableCode() || this.context.generateTikzSource();
+        void this.context
+          .getPlugin()
+          .tikzRenderer?.render(source)
+          .then(svg => {
+            previewContainer.empty();
+            previewContainer.appendChild(svg);
+          })
+          .catch((err: unknown) => {
+            previewContainer.empty();
+            const msg = err instanceof Error ? err.message : String(err);
+            previewContainer.createDiv({ cls: 'tikzjax-error', text: `TikZJax error: ${msg}` });
+          });
+      };
     }
   }
 }

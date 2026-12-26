@@ -14,11 +14,13 @@ styles.css.map
 main.css
 dist/
 build/
+release-artifacts/
 
 # Reports and Caches
 .cache/
 css_report.txt
 lint_report.txt
+scratch/
 
 # MkDocs
 site/
@@ -33,3 +35,4 @@ site/
 .envrc
 .direnv/
 .export-to-txt.py
+__pycache__

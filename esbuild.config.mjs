@@ -31,39 +31,28 @@ async function build() {
         setup(build) {
           build.onEnd(() => {
             const rootDir = process.cwd();
-            const devEnvDir = path.join(
-              rootDir,
-              '../FCR/plugin-full-calendar/obsidian-dev-vault/.obsidian/plugins/TeXcore'
-            );
+            const devEnvDir =
+              process.env.OBSIDIAN_DEV_VAULT ||
+              path.resolve(
+                rootDir,
+                '../FCR/plugin-full-calendar/obsidian-dev-vault/.obsidian/plugins/TeXcore'
+              );
 
-            // Ensure dev output directory exists
+            const obsidianParent = path.dirname(path.dirname(devEnvDir));
+            if (!fs.existsSync(obsidianParent)) {
+              return;
+            }
+
             try {
               if (!fs.existsSync(devEnvDir)) {
                 fs.mkdirSync(devEnvDir, { recursive: true });
               }
-            } catch (err) {
-              console.warn('⚠️ Could not create output directory:', err.message);
-            }
-
-            // Copy build files
-            try {
-              if (fs.existsSync(path.join(rootDir, 'main.js'))) {
-                fs.copyFileSync(path.join(rootDir, 'main.js'), path.join(devEnvDir, 'main.js'));
-                console.log(' | Copied main.js to dev vault');
-              }
-              if (fs.existsSync(path.join(rootDir, 'styles.css'))) {
-                fs.copyFileSync(
-                  path.join(rootDir, 'styles.css'),
-                  path.join(devEnvDir, 'styles.css')
-                );
-                console.log(' | Copied styles.css to dev vault');
-              }
-              if (fs.existsSync(path.join(rootDir, 'manifest.json'))) {
-                fs.copyFileSync(
-                  path.join(rootDir, 'manifest.json'),
-                  path.join(devEnvDir, 'manifest.json')
-                );
-                console.log(' | Copied manifest.json to dev vault');
+              for (const fileName of ['main.js', 'styles.css', 'manifest.json']) {
+                const srcPath = path.join(rootDir, fileName);
+                if (fs.existsSync(srcPath)) {
+                  fs.copyFileSync(srcPath, path.join(devEnvDir, fileName));
+                  console.log(` | Copied ${fileName} to dev vault`);
+                }
               }
             } catch (err) {
               console.warn('⚠️ Could not copy files to dev vault:', err.message);
@@ -89,7 +78,7 @@ async function build() {
       ...builtins
     ],
     format: 'cjs',
-    target: 'es2020',
+    target: 'es2022',
     logLevel: 'info',
     minify: prod,
     sourcemap: prod ? false : 'inline',
